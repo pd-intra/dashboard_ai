@@ -29,7 +29,8 @@ MVP: a single local user, no authentication.
 
 - **Backend**: FastAPI (Python 3.11+) + SQLite/SQLAlchemy
 - **Agent**: **LangGraph** (tool-calling loop, SQLite checkpointer, streaming)
-- **LLM**: Ollama by default, **configurable from the chat** (OpenAI/Anthropic supported too)
+- **LLM**: **Basalt** by default (local OpenAI-compatible endpoint `http://127.0.0.1:8080/v1`,
+  model `Qwen4-35B-A3B`), **configurable from the chat** (Ollama/OpenAI/Anthropic supported too)
 - **Frontend**: Next.js (App Router, TS strict) + Tailwind + Recharts
 
 ## Conventions

@@ -1,5 +1,5 @@
 /**
- * Typed API client (lib/api.ts) against the frozen M1 contract.
+ * Typed API client (lib/api.ts) against the frozen M1/M2 contracts.
  * global fetch is stubbed: no real network is ever touched.
  */
 
@@ -11,12 +11,26 @@ import {
   deleteDocument,
   fetchDocument,
   fetchHealth,
+  fetchLlmSettings,
   getErrorMessage,
   listDocuments,
   retryDocument,
+  updateLlmSettings,
   uploadDocuments,
 } from "@/lib/api";
 import { makeDocument, makeDocumentDetail } from "@/test/fixtures";
+import type { LlmSettings } from "@/lib/types";
+
+/** Frozen M2 GET /api/settings/llm shape (fixtures.ts is not editable here). */
+function makeLlmSettings(overrides: Partial<LlmSettings> = {}): LlmSettings {
+  return {
+    provider: "ollama",
+    model: "llama3.2",
+    base_url: null,
+    api_key_masked: null,
+    ...overrides,
+  };
+}
 
 /** Builds a Response-like object without relying on the global Response. */
 function stubResponse(status: number, body?: unknown): Response {
@@ -221,6 +235,135 @@ describe("API client", () => {
       expect((error as ApiError).message).toBe(
         "Only failed documents can be retried",
       );
+    });
+  });
+
+  describe("fetchLlmSettings", () => {
+    it("returns the settings from GET /api/settings/llm", async () => {
+      const settings = makeLlmSettings({
+        provider: "openai",
+        model: "gpt-4o-mini",
+        base_url: "https://api.openai.com/v1",
+        api_key_masked: "sk-…cdef",
+      });
+      fetchMock.mockResolvedValueOnce(stubResponse(200, settings));
+
+      await expect(fetchLlmSettings()).resolves.toEqual(settings);
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://127.0.0.1:8000/api/settings/llm",
+        expect.objectContaining({ cache: "no-store" }),
+      );
+    });
+
+    it("throws an ApiError on an off-contract payload (zod rejection)", async () => {
+      fetchMock.mockResolvedValueOnce(
+        stubResponse(200, { ...makeLlmSettings(), provider: "gemini" }),
+      );
+
+      const error = await fetchLlmSettings().catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).message).toBe(
+        "Unexpected API response for /api/settings/llm",
+      );
+    });
+
+    it("throws a status-0 ApiError when the API is unreachable", async () => {
+      fetchMock.mockRejectedValueOnce(new Error("network down"));
+
+      const error = await fetchLlmSettings().catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(0);
+      expect((error as ApiError).message).toContain("Cannot reach the API");
+    });
+  });
+
+  describe("updateLlmSettings", () => {
+    const update = {
+      provider: "openai" as const,
+      model: "gpt-4o-mini",
+      base_url: null,
+      api_key: null,
+    };
+
+    it("PUTs the JSON body with content-type headers and returns the GET shape", async () => {
+      const settings = makeLlmSettings({ provider: "openai" });
+      fetchMock.mockResolvedValueOnce(stubResponse(200, settings));
+
+      await expect(updateLlmSettings(update)).resolves.toEqual(settings);
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe("http://127.0.0.1:8000/api/settings/llm");
+      expect(init.method).toBe("PUT");
+      expect(init.headers).toEqual({
+        "Content-Type": "application/json",
+      });
+      expect(init.body).toBe(JSON.stringify(update));
+    });
+
+    it("joins the msg fields of a 422 FastAPI detail array", async () => {
+      fetchMock.mockResolvedValueOnce(
+        stubResponse(422, {
+          detail: [
+            {
+              loc: ["body", "model"],
+              msg: "String should have at least 1 character",
+              type: "string_too_short",
+            },
+            {
+              loc: ["body", "provider"],
+              msg: "Input should be 'ollama', 'openai' or 'anthropic'",
+              type: "enum",
+            },
+          ],
+        }),
+      );
+
+      const error = await updateLlmSettings(update).catch(
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(422);
+      expect((error as ApiError).message).toBe(
+        "String should have at least 1 character; " +
+          "Input should be 'ollama', 'openai' or 'anthropic'",
+      );
+    });
+
+    it("still surfaces a string detail on 422", async () => {
+      fetchMock.mockResolvedValueOnce(
+        stubResponse(422, { detail: "Model is not known to the registry" }),
+      );
+
+      const error = await updateLlmSettings(update).catch(
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(422);
+      expect((error as ApiError).message).toBe(
+        "Model is not known to the registry",
+      );
+    });
+
+    it("falls back to a generic message when the error body is not JSON", async () => {
+      fetchMock.mockResolvedValueOnce(stubResponse(422, new Error("not json")));
+
+      const error = await updateLlmSettings(update).catch(
+        (err: unknown) => err,
+      );
+      expect(error).toBeInstanceOf(ApiError);
+      expect((error as ApiError).status).toBe(422);
+      expect((error as ApiError).message).toBe(
+        "Request failed with status 422",
+      );
+    });
+
+    it("throws an ApiError on an off-contract 200 payload", async () => {
+      fetchMock.mockResolvedValueOnce(
+        stubResponse(200, { provider: "ollama", model: "llama3.2" }),
+      );
+
+      await expect(updateLlmSettings(update)).rejects.toThrow(ApiError);
     });
   });
 

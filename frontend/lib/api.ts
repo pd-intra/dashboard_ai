@@ -1,5 +1,5 @@
 /**
- * Typed API client for the FastAPI backend (frozen M1 contract).
+ * Typed API client for the FastAPI backend (frozen M1/M2 contracts).
  *
  * - GET    /api/health              -> 200 {"status": "ok"}
  * - GET    /api/documents           -> 200 {"documents": Document[]}
@@ -7,6 +7,8 @@
  * - GET    /api/documents/{id}      -> 200 DocumentDetail
  * - DELETE /api/documents/{id}      -> 204
  * - POST   /api/documents/{id}/retry -> 200 Document
+ * - GET    /api/settings/llm        -> 200 LlmSettings (API key masked)
+ * - PUT    /api/settings/llm        -> 200 LlmSettings (422 on validation errors)
  *
  * All responses are validated with zod (`lib/types.ts`). Non-2xx responses
  * throw an `ApiError` carrying the HTTP status and the backend `detail`
@@ -18,9 +20,12 @@ import {
   documentListResponseSchema,
   documentSchema,
   errorResponseSchema,
+  llmSettingsSchema,
   uploadResponseSchema,
   type Document,
   type DocumentDetail,
+  type LlmSettings,
+  type LlmSettingsUpdate,
   type UploadResult,
 } from "./types";
 import { z } from "zod";
@@ -54,12 +59,24 @@ export function getErrorMessage(error: unknown, fallback: string): string {
   return fallback;
 }
 
+/** FastAPI validation error item: {"loc": [...], "msg": "...", "type": "..."}. */
+const fastApiValidationIssueSchema = z.object({ msg: z.string() });
+
 async function readErrorDetail(res: Response): Promise<string | null> {
   try {
     const data: unknown = await res.json();
     const parsed = errorResponseSchema.safeParse(data);
-    if (parsed.success && typeof parsed.data.detail === "string") {
-      return parsed.data.detail;
+    if (parsed.success) {
+      const detail: unknown = parsed.data.detail;
+      if (typeof detail === "string") {
+        return detail;
+      }
+      // FastAPI validation errors (e.g. 422): detail is an array of
+      // {"loc", "msg", "type"} items — surface their messages instead.
+      const issues = fastApiValidationIssueSchema.array().safeParse(detail);
+      if (issues.success && issues.data.length > 0) {
+        return issues.data.map((issue) => issue.msg).join("; ");
+      }
     }
   } catch {
     // Body was not JSON — fall through to the generic message.
@@ -155,6 +172,31 @@ export async function retryDocument(id: string): Promise<Document> {
     documentSchema,
     { method: "POST" },
   );
+}
+
+/**
+ * Fetches the current LLM configuration (GET /api/settings/llm).
+ * The API key is never returned in clear — only its masked form.
+ */
+export async function fetchLlmSettings(): Promise<LlmSettings> {
+  return request("/api/settings/llm", llmSettingsSchema);
+}
+
+/**
+ * Updates the LLM configuration (PUT /api/settings/llm). The backend
+ * hot-reloads it: the next agent message uses the new config.
+ * `api_key: null` keeps the stored key; a typed value replaces it.
+ * Rejects with an ApiError carrying the backend message (422 validation
+ * details included).
+ */
+export async function updateLlmSettings(
+  input: LlmSettingsUpdate,
+): Promise<LlmSettings> {
+  return request("/api/settings/llm", llmSettingsSchema, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
 }
 
 export type { Document, DocumentDetail };

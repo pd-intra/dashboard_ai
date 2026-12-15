@@ -6,6 +6,7 @@ import uuid
 import zipfile
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import select
@@ -15,7 +16,7 @@ from app.config import settings
 from app.db import session_factory
 from app.ingestion import storage
 from app.ingestion.pipeline import spawn_document_processing
-from app.models import Document
+from app.models import Document, Extraction
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,22 @@ async def retry_document(document_id: str) -> Document:
     return retry
 
 
+def _extraction_payload(extraction: Extraction | None) -> dict[str, Any] | None:
+    """Serialize an ORM extraction row to the frozen contract dict.
+
+    All four keys are always present (arrays may be empty) once structuring
+    has succeeded; ``None`` when the document has no extraction row.
+    """
+    if extraction is None:
+        return None
+    return {
+        "entities": extraction.entities or [],
+        "metrics": extraction.metrics or [],
+        "tables": extraction.tables or [],
+        "facts": extraction.facts or [],
+    }
+
+
 def to_document(document: Document) -> schemas.Document:
     """Convert an ORM document to the API list-item schema."""
     return schemas.Document.model_validate(document)
@@ -191,8 +208,18 @@ def to_document(document: Document) -> schemas.Document:
 def to_detail(document: Document) -> schemas.DocumentDetail:
     """Convert an ORM document to the API detail schema.
 
-    ``extraction`` is always null in M1 (LLM structuring lands in M2).
+    ``extraction`` is null until LLM structuring succeeds (spec 01 step 4);
+    once written, it carries the frozen extraction payload.
     """
-    detail = schemas.DocumentDetail.model_validate(document)
-    detail.extraction = None
-    return detail
+    return schemas.DocumentDetail(
+        id=document.id,
+        filename=document.filename,
+        size_bytes=document.size_bytes,
+        file_type=document.file_type,
+        status=document.status,
+        error=document.error,
+        created_at=document.created_at,
+        updated_at=document.updated_at,
+        text=document.text,
+        extraction=_extraction_payload(document.extraction),
+    )

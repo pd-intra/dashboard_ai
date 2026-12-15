@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -30,6 +30,23 @@ class Settings(BaseSettings):
     max_file_size_mb: int = 50
     # OCR languages, "+"-separated (e.g. "eng+fra"); mapped to PaddleOCR codes.
     ocr_languages: str = "eng+fra"
+
+    # LLM defaults (spec 03). These seed the LLM registry on first start,
+    # when no stored configuration exists in the database; afterwards the
+    # stored configuration (``LlmSettings``) wins over the environment.
+    # Default (user decision 2026-12-15): Basalt — a local OpenAI-compatible
+    # endpoint. Ollama and Anthropic remain fully supported, configurable via
+    # the settings API. Keep the Literal value order frozen: the exact
+    # enum-error text is asserted by frontend tests.
+    llm_provider: Literal["ollama", "openai", "anthropic"] = "openai"
+    # Behavior change vs. the old Ollama default: a fresh install is now
+    # LLM-configured out of the box (no empty-model state by default). An
+    # empty model still means "LLM not configured" when set explicitly.
+    llm_model: str = "Qwen4-35B-A3B"
+    llm_base_url: str = "http://127.0.0.1:8080/v1"
+    # Not needed for the local Basalt default; required for other providers
+    # (e.g. Anthropic).
+    llm_api_key: str | None = None
 
     @field_validator("cors_origins", mode="before")
     @classmethod

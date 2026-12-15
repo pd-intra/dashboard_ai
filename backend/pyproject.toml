@@ -23,6 +23,11 @@ dependencies = [
     "pymupdf>=1.24",
     "paddlepaddle>=3.0",
     "paddleocr>=3.0",
+    # LLM abstraction (spec 03): LangChain chat models per provider.
+    # langchain-core comes in transitively via these integrations.
+    "langchain-ollama>=0.2",
+    "langchain-openai>=0.2",
+    "langchain-anthropic>=0.3",
 ]
 
 [project.optional-dependencies]

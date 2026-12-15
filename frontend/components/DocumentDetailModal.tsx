@@ -3,8 +3,11 @@
 /**
  * DocumentDetailModal — shows the full extracted text (pre-wrap,
  * scrollable, monospace) and metadata of a single document. The extraction
- * JSON section is rendered only when `extraction` is non-null (always null
- * in M1). Closes on Escape, overlay click, or the close button.
+ * section is rendered only when `extraction` is non-null: structured
+ * rendering (metrics, tables, entities, facts) when the payload matches
+ * the frozen contract, graceful raw-JSON fallback otherwise (a malformed
+ * extraction never crashes the modal). Closes on Escape, overlay click,
+ * or the close button.
  */
 
 import { useEffect, useRef, useState } from "react";
@@ -15,7 +18,11 @@ import {
   formatBytes,
   formatDateTime,
 } from "@/lib/format";
-import type { DocumentDetail } from "@/lib/types";
+import {
+  extractionSchema,
+  type DocumentDetail,
+  type Extraction,
+} from "@/lib/types";
 
 interface DocumentDetailModalProps {
   documentId: string;
@@ -168,14 +175,150 @@ export default function DocumentDetailModal({
             </section>
 
             {detail.extraction !== null && (
-              <section aria-label="Extraction">
-                <h3 className="text-sm font-semibold">Extraction</h3>
-                <pre className="mt-2 max-h-64 overflow-auto rounded-md border bg-neutral-50 p-3 font-mono text-xs">
-                  {JSON.stringify(detail.extraction, null, 2)}
-                </pre>
-              </section>
+              <ExtractionSection extraction={detail.extraction} />
             )}
           </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Extraction section: structured rendering (metrics, tables, entities,
+ * facts — spec 01 acceptance) when the payload matches the frozen
+ * contract; raw JSON otherwise, so a malformed extraction degrades
+ * gracefully instead of crashing the modal.
+ */
+function ExtractionSection({
+  extraction,
+}: {
+  extraction: NonNullable<DocumentDetail["extraction"]>;
+}) {
+  const parsed = extractionSchema.safeParse(extraction);
+
+  return (
+    <section aria-label="Extraction">
+      <h3 className="text-sm font-semibold">Extraction</h3>
+      <div className="mt-2 max-h-72 overflow-auto rounded-md border bg-neutral-50 p-3">
+        {parsed.success ? (
+          <ExtractionContent extraction={parsed.data} />
+        ) : (
+          <pre className="whitespace-pre-wrap font-mono text-xs">
+            {JSON.stringify(extraction, null, 2)}
+          </pre>
+        )}
+      </div>
+    </section>
+  );
+}
+
+const SUBSECTION_HEADING_CLASSES =
+  "text-xs font-semibold uppercase tracking-wide text-neutral-500";
+const EMPTY_HINT_CLASSES = "mt-1 text-sm text-neutral-500";
+
+/** Structured extraction payload: metrics, tables, entities and facts. */
+function ExtractionContent({ extraction }: { extraction: Extraction }) {
+  return (
+    <div className="space-y-4">
+      <div>
+        <h4 className={SUBSECTION_HEADING_CLASSES}>Metrics</h4>
+        {extraction.metrics.length === 0 ? (
+          <p className={EMPTY_HINT_CLASSES}>No metrics extracted.</p>
+        ) : (
+          <ul className="mt-1 space-y-1">
+            {extraction.metrics.map((metric, index) => (
+              <li key={index} className="text-sm">
+                <span className="font-medium">{metric.name}</span>
+                {" — "}
+                <span>{metric.value}</span>
+                {metric.unit !== null && (
+                  <span className="text-neutral-600"> {metric.unit}</span>
+                )}
+                {metric.context !== null && (
+                  <span className="block text-xs text-neutral-500">
+                    {metric.context}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div>
+        <h4 className={SUBSECTION_HEADING_CLASSES}>Tables</h4>
+        {extraction.tables.length === 0 ? (
+          <p className={EMPTY_HINT_CLASSES}>No tables extracted.</p>
+        ) : (
+          <div className="mt-1 space-y-3">
+            {extraction.tables.map((table, index) => (
+              <div key={index}>
+                <p className="text-xs font-medium text-neutral-700">
+                  {table.title ?? `Table ${index + 1}`}
+                </p>
+                <div className="mt-1 overflow-x-auto rounded-md border bg-white">
+                  <table className="min-w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b bg-neutral-100">
+                        {table.headers.map((header, headerIndex) => (
+                          <th
+                            key={headerIndex}
+                            className="px-2 py-1 font-semibold"
+                          >
+                            {header}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {table.rows.map((row, rowIndex) => (
+                        <tr key={rowIndex} className="border-b last:border-0">
+                          {row.map((cell, cellIndex) => (
+                            <td key={cellIndex} className="px-2 py-1">
+                              {cell}
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div>
+        <h4 className={SUBSECTION_HEADING_CLASSES}>Entities</h4>
+        {extraction.entities.length === 0 ? (
+          <p className={EMPTY_HINT_CLASSES}>No entities extracted.</p>
+        ) : (
+          <ul className="mt-1 flex flex-wrap gap-1.5">
+            {extraction.entities.map((entity, index) => (
+              <li
+                key={index}
+                className="rounded bg-neutral-100 px-2 py-0.5 text-xs"
+              >
+                <span className="font-medium">{entity.name}</span>
+                <span className="text-neutral-500"> · {entity.type}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div>
+        <h4 className={SUBSECTION_HEADING_CLASSES}>Facts</h4>
+        {extraction.facts.length === 0 ? (
+          <p className={EMPTY_HINT_CLASSES}>No facts extracted.</p>
+        ) : (
+          <ul className="mt-1 list-inside list-disc space-y-0.5 text-sm">
+            {extraction.facts.map((fact, index) => (
+              <li key={index}>{fact}</li>
+            ))}
+          </ul>
         )}
       </div>
     </div>

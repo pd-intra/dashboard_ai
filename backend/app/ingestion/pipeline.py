@@ -1,4 +1,5 @@
-"""Background ingestion runner: pending -> parsing -> ready | error (spec 01).
+"""Background ingestion runner: pending -> parsing -> extracting ->
+ready | extracted_text_only | error (spec 01).
 
 Each accepted upload gets one asyncio task. The CPU-bound parsing/OCR work
 runs in a dedicated worker *process* (``ProcessPoolExecutor`` with the
@@ -7,8 +8,10 @@ long stretches during CPU inference, which starves the uvicorn event loop
 (observable as multi-second request stalls). A separate process keeps the
 API responsive regardless of OCR load. Extraction is serialized (one
 worker) to bound the memory footprint of the OCR models. LLM structuring
-(M2) and indexing (M3) will hook in after the ``ready`` transition without
-changing this flow.
+(spec 01 step 4) then runs in-process as an async call; any failure there is
+non-blocking and leaves the document usable as text-only
+(``extracted_text_only``). Indexing (M3) hooks in after the ``ready``
+transition without changing this flow.
 """
 
 import asyncio
@@ -20,7 +23,8 @@ from pathlib import Path
 
 from app.db import session_factory
 from app.ingestion import ocr, parsers, storage
-from app.models import Document
+from app.ingestion.structuring import structure_text
+from app.models import Document, Extraction
 from app.schemas import DocumentStatus
 
 logger = logging.getLogger(__name__)
@@ -30,6 +34,9 @@ _background_tasks: set[asyncio.Task[None]] = set()
 
 # Lazily created process pool used for text extraction.
 _extractor_pool: ProcessPoolExecutor | None = None
+
+# Upper bound for one LLM structuring call (spec 01 step 4).
+STRUCTURE_TIMEOUT_SECONDS = 120.0
 
 
 def _get_extractor_pool() -> ProcessPoolExecutor:
@@ -74,8 +81,26 @@ def _extract_sync(path: Path, file_type: str) -> str:
     raise ValueError(f"unsupported file type: {file_type!r}")
 
 
+async def _mark_text_only(document_id: str, reason: str) -> None:
+    """Mark a document ``extracted_text_only`` after a structuring failure.
+
+    Non-blocking by spec (01): the extracted text stays queryable. The
+    failure reason is logged only — ``document.error`` is reserved for
+    retryable processing errors (frozen retry semantics).
+    """
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        if document is None:
+            return
+        document.status = DocumentStatus.EXTRACTED_TEXT_ONLY.value
+        await session.commit()
+    logger.warning(
+        "Document %s finished as extracted_text_only: %s", document_id, reason
+    )
+
+
 async def process_document(document_id: str) -> None:
-    """Run the M1 ingestion pipeline for one document."""
+    """Run the ingestion pipeline for one document (spec 01)."""
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         if document is None or document.status != DocumentStatus.PENDING.value:
@@ -105,7 +130,44 @@ async def process_document(document_id: str) -> None:
         if document is None:
             return
         document.text = text
+        document.status = DocumentStatus.EXTRACTING.value
+        await session.commit()
+
+    # Step 4: LLM structuring (spec 01). In-process async call with a
+    # bounded timeout; failures are non-blocking (text-only fallback).
+    try:
+        result = await asyncio.wait_for(
+            structure_text(text), timeout=STRUCTURE_TIMEOUT_SECONDS
+        )
+    except TimeoutError:
+        await _mark_text_only(
+            document_id,
+            f"LLM structuring timed out after {STRUCTURE_TIMEOUT_SECONDS:.0f}s",
+        )
+        return
+    except Exception as exc:
+        await _mark_text_only(document_id, f"{type(exc).__name__}: {exc}")
+        return
+
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        if document is None:
+            return
+        payload = {
+            "entities": [entity.model_dump() for entity in result.entities],
+            "metrics": [metric.model_dump() for metric in result.metrics],
+            "tables": [table.model_dump() for table in result.tables],
+            "facts": result.facts,
+        }
+        existing = document.extraction  # loaded via selectin
+        if existing is None:
+            document.extraction = Extraction(document_id=document_id, **payload)
+        else:
+            for column, value in payload.items():
+                setattr(existing, column, value)
         document.status = DocumentStatus.READY.value
         document.error = None
         await session.commit()
-    logger.info("Document %s ready (%d chars extracted)", document_id, len(text))
+    logger.info(
+        "Document %s ready (%d chars extracted, structured)", document_id, len(text)
+    )

@@ -123,6 +123,32 @@ def wait_for_status(
         time.sleep(POLL_INTERVAL_S)
 
 
+def fetch_llm_settings_row(db_path: Path) -> dict[str, Any] | None:
+    """Read the single ``llm_settings`` row from the SQLite file, or ``None``."""
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT * FROM llm_settings WHERE id = 'default'"
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        connection.close()
+
+
+def fetch_extraction_row(db_path: Path, document_id: str) -> dict[str, Any] | None:
+    """Read the ``extractions`` row of a document, or ``None`` if absent."""
+    connection = sqlite3.connect(db_path)
+    try:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute(
+            "SELECT * FROM extractions WHERE document_id = ?", (document_id,)
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        connection.close()
+
+
 def seed_document(
     db_path: Path,
     document_id: str,

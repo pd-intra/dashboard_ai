@@ -5,8 +5,8 @@ Phase tracking. One phase at a time; user validation before the next.
 | Phase | Status | Notes |
 |---|---|---|
 | **M0** — Scaffold | ✅ validated (user, 2026-12-15) | FastAPI backend + Next.js frontend running; `/api/health`; home page shows API status |
-| **M1** — Ingestion | done — awaiting user validation | Upload (files/folder), parsing PDF/Word, OCR PaddleOCR, statuses, list, delete, retry; pytest 27/27 + Vitest 107/107; live integration 18/18 |
-| **M2** — LLM & config | not started | |
+| **M1** — Ingestion | ✅ validated (user green-lit M2 start, 2026-12-15) | Upload (files/folder), parsing PDF/Word, OCR PaddleOCR, statuses, list, delete, retry; pytest 27/27 + Vitest 107/107; live integration 18/18 |
+| **M2** — LLM & config | ✅ implemented — awaiting user validation (2026-12-15) | `LLMRegistry` (SQLite-persisted, **Basalt default** per user decision) + LangChain factory + `/api/settings/llm` + ingestion step 4 (LLM structuring, non-blocking) + `LLMSettingsModal` (home-page access; chat wiring in M3); pytest 82/82 + Vitest 165/165; roadmap criteria validated live |
 | **M3** — LangGraph chat/RAG | not started | |
 | **M4** — Dashboards | not started | |
 | **M5** — Polish | not started | |
@@ -25,6 +25,17 @@ Phase tracking. One phase at a time; user validation before the next.
 - Backend pytest: **27/27 green** (~1.7 s, deterministic ×3; OCR/process-pool stubbed, real parsers on in-test fixtures; repo-root `data/` never touched).
 - Frontend Vitest/RTL: **107/107 green** (7 files, stable ×3).
 - Quality: ruff + mypy strict (backend), ESLint + `tsc --noEmit` (frontend) — all clean.
+
+## M2 validation evidence (2026-12-15)
+
+- **Roadmap criteria on live stack** (orchestrator run; isolated backend on `:8010` with a fresh temp `DATA_DIR`, real Basalt at `127.0.0.1:8080/v1` — user's `:8000` backend and repo `data/` untouched):
+  - *Default LLM (Basalt) active on fresh install*: `GET /api/settings/llm` on a fresh DB → `{"provider":"openai","model":"Qwen4-35B-A3B","base_url":"http://127.0.0.1:8080/v1","api_key_masked":null}`; upload → `pending → parsing → extracting → ready` with real `Qwen4-35B-A3B` structuring: 6 entities, 2 metrics (Revenue 4 810.55 EUR, budget 120 000 EUR), 5 facts, `tables: []` (docx has none), text preserved.
+  - *Model change effective hot* (no restarts; registry reads config per call): PUT dead `base_url` → next upload ends `extracted_text_only` in ~9 s (connection refused, non-blocking, text kept, `error` stays null, logged as `OpenAIConnectionError`) → PUT Basalt back → next upload `ready` again (~48 s).
+  - Masking verified on the wire: real keys never present in any response body (`••••` + last-4 format); PUT `api_key: null` keeps the existing key; malformed PUT bodies rejected 422.
+  - Context: an earlier live run with Ollama `qwen3.5:9b` hit the 120 s structuring timeout (6.6 GB cold model load) and fell back to `extracted_text_only` — which incidentally validated the non-blocking path live and triggered the user's Basalt-default decision (see log below).
+- **Frontend**: fresh `next dev` (spare port `:3010`, killed after) → home page HTTP 200 with the settings gear (`aria-label="LLM settings"`) in SSR HTML; modal, API client, and extraction rendering covered by the Vitest/RTL suite. (User's own `:3000` dev server was down during validation.)
+- **Quality gates** (re-run by orchestrator on the final tree): backend pytest **82/82** (~2.8 s; deterministic ×3 per tests agent) + ruff + mypy strict (20 files) clean; frontend Vitest **165/165** ×3 + `tsc --noEmit` + ESLint clean.
+- Live-validation stack (port 8010, temp dirs) shut down and removed afterwards.
 
 ## Scope split (spec 01 pipeline vs. phases)
 
@@ -47,3 +58,10 @@ Phase tracking. One phase at a time; user validation before the next.
 - 2026-12-15 (M1, frontend): zod added as runtime dependency (spec 03 `lib/` already anticipated it for widget types); `@types/node` upgraded ^20 → ^24 (Vitest 5 peer deps); `vitest.config.mts` per Next.js 16 bundled guide.
 - Notes for M5 polish: `DocumentDetailModal` does not trap focus; `useDocuments` polling reads a ref before React commits (tests assert scheduled intervals to stay deterministic).
 - M1 validation fixtures lived outside the repo (temp dir); repo `data/` cleaned after validation.
+- 2026-12-15 (M2): User said "Start M2" ⇒ treated as M1 validation (evidence above stands); M2 started.
+- 2026-12-15 (M2, user-approved): LLM config persisted in SQLite (`LlmSettings` model); env vars seed the registry on first start / when no stored config exists. Spec 03 updated in the same session.
+- 2026-12-15 (M2): `LLMSettingsModal` ships in M2 with a home-page access point (`/chat` only lands in M3); spec 02 chat-header wiring happens in M3.
+- 2026-12-15 (M2, user decision): default LLM changed from Ollama to **Basalt** (local OpenAI-compatible `http://127.0.0.1:8080/v1`, model `Qwen4-35B-A3B`). Trigger: the live check with Ollama `qwen3.5:9b` exceeded the 120 s structuring timeout (6.6 GB model load) and fell back to `extracted_text_only` — which incidentally validated the non-blocking path live. Agent.md / spec 03 / roadmap updated in the same session. M2 roadmap criterion reworded: "default LLM (Basalt) active on fresh install" instead of "Ollama default".
+- 2026-12-15 (M2, open flag → user): a document landing in `extracted_text_only` after a temporary LLM outage has **no re-structuring path** — spec 01 only permits `/retry` from `error`. Options for M3/M5: allow retry from `extracted_text_only`, or add a dedicated re-structure action. Deferred to user decision.
+- 2026-12-15 (M2, factory): openai branch passes a documented placeholder credential (`"not-required"`) when no API key is configured — the OpenAI client raises `OpenAIError` at construction without one (verified via Context7), and the Basalt default needs no auth. Real keys take precedence; trade-off: a key-less config against an auth-requiring endpoint now fails at request time (401) instead of construction.
+- Notes for M5: `uv sync` without `--extra dev` removes mypy/pytest/ruff from the venv (README should document `uv sync --extra dev`); the "LLM settings saved." notice persists until the modal is reopened again (auto-dismiss not specced); shared LLM helpers could live in `frontend/test/fixtures.ts` (currently duplicated per test file — permission-gated during M2).

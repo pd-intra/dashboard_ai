@@ -59,10 +59,10 @@ class Document(Base):
 
 
 class Extraction(Base):
-    """LLM-structured extraction result for a document (written from M2 on).
+    """LLM-structured extraction result for a document (spec 01 step 4).
 
-    Kept in the schema now so M2 does not need a migration; nothing writes
-    to it during M1.
+    One row per document (``document_id`` is unique). Each JSON column holds
+    the list matching the frozen contract in app/schemas.py (``ExtractionResult``).
     """
 
     __tablename__ = "extractions"
@@ -76,10 +76,34 @@ class Extraction(Base):
         unique=True,
         index=True,
     )
-    entities: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    metrics: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    tables: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
-    facts: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    entities: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    metrics: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    tables: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON, nullable=True)
+    facts: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
 
     document: Mapped[Document] = relationship(back_populates="extraction")
+
+
+class LlmSettings(Base):
+    """Persisted LLM configuration (spec 03 §LLM abstraction).
+
+    Single-row store: the MVP has one global LLM configuration, kept in the
+    fixed row ``id = "default"`` so the registry can load/save it without a
+    query. Environment variables seed this row on first start; afterwards the
+    stored row wins (the settings API writes here, so changes survive restarts).
+    """
+
+    __tablename__ = "llm_settings"
+
+    # Fixed primary key for the single global row.
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default="default")
+    # One of: ollama | openai | anthropic (see schemas.LlmProvider).
+    provider: Mapped[str] = mapped_column(String(16))
+    model: Mapped[str] = mapped_column(String(256), default="")
+    base_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    # Stored server-side only; never returned in clear by the API.
+    api_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, onupdate=utcnow
+    )

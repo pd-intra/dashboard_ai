@@ -2,10 +2,11 @@
 retry from error).
 
 Extraction runs through the real lightweight parsers (PyMuPDF/python-docx
-fixtures generated in-test, pdfplumber, Pillow); only OCR and the process
-pool are stubbed (see ``conftest.fast_pipeline`` / ``gated_extraction``).
-Background-task completion is observed by polling the temporary database
-with a deadline — no fixed sleeps.
+fixtures generated in-test, pdfplumber, Pillow); only OCR, the process pool
+and the LLM structuring are stubbed (see ``conftest.fast_pipeline`` /
+``gated_extraction`` / ``fake_structuring_llm``). Background-task completion
+is observed by polling the temporary database with a deadline — no fixed
+sleeps. LLM-failure status transitions are covered in ``test_pipeline_llm``.
 """
 
 import threading
@@ -13,7 +14,7 @@ from pathlib import Path
 
 import app.ingestion.pipeline as pipeline
 import pytest
-from conftest import CANNED_OCR_TEXT, GATED_EXTRACTION_TEXT
+from conftest import CANNED_EXTRACTION, CANNED_OCR_TEXT, GATED_EXTRACTION_TEXT
 from fastapi.testclient import TestClient
 from helpers import (
     make_blank_pdf,
@@ -43,7 +44,8 @@ def test_happy_path_goes_pending_parsing_ready(
     gated_extraction: threading.Event,
 ) -> None:
     """Upload returns pending; extraction is observable mid-flight; the
-    document reaches ready with the extracted text (spec 01 states)."""
+    document reaches ready with the extracted text and the canned LLM
+    extraction payload (spec 01 states + step 4)."""
     db_path = isolated_app / "app.db"
     response = upload_files(client, [("gated.pdf", make_text_pdf("hello"))])
     assert response.status_code == 201
@@ -65,6 +67,8 @@ def test_happy_path_goes_pending_parsing_ready(
     detail = client.get(f"/api/documents/{document_id}").json()
     assert detail["status"] == "ready"
     assert detail["text"] == GATED_EXTRACTION_TEXT
+    # M2: the successful structuring step wrote the frozen extraction payload.
+    assert detail["extraction"] == CANNED_EXTRACTION
 
 
 def test_pdf_text_uses_real_parser(client: TestClient, isolated_app: Path) -> None:

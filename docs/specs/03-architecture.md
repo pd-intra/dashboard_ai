@@ -31,7 +31,7 @@ dashboard_ai/
 │   │   ├── main.py           # FastAPI app, CORS, router mounting
 │   │   ├── config.py         # pydantic-settings (env + runtime overrides)
 │   │   ├── db.py             # SQLAlchemy session, SQLite engine
-│   │   ├── models.py         # Document, Extraction, Conversation, Message, Dashboard, Widget
+│   │   ├── models.py         # Document, Extraction, LlmSettings, Conversation, Message, Dashboard, Widget
 │   │   ├── schemas.py        # Pydantic schemas (API + LLM contracts)
 │   │   ├── api/              # routers: uploads, documents, chat (SSE), dashboards, settings
 │   │   ├── ingestion/        # parsers (pdf/docx/image), OCR, chunking, LLM structuring
@@ -53,10 +53,13 @@ dashboard_ai/
 
 - No hardcoded provider: an `LLMRegistry` holds the current config
   (provider, model, `base_url`, API key), initialized from the environment and modifiable
-  via the `settings` API (chat modal).
+  via the `settings` API (chat modal). The config is persisted in SQLite (`LlmSettings`)
+  so it survives restarts; environment variables seed the registry on first start / when
+  no stored config exists.
 - `factory.py` builds the LangChain chat model from the registry:
-  - `ollama` (default) → `ChatOllama` (`langchain-ollama`, endpoint `localhost:11434`);
-  - `openai` → `ChatOpenAI` (`langchain-openai`);
+  - `openai` (default) → `ChatOpenAI` (`langchain-openai`); the default config points at the
+    local **Basalt** OpenAI-compatible endpoint (`http://127.0.0.1:8080/v1`, model `Qwen4-35B-A3B`);
+  - `ollama` → `ChatOllama` (`langchain-ollama`, endpoint `localhost:11434`);
   - `anthropic` → `ChatAnthropic` (`langchain-anthropic`).
   - `init_chat_model` is an acceptable option if the registry config maps onto it.
 - The LangGraph graph receives the chat model **on every run** (fetched from the registry,

@@ -1,7 +1,9 @@
 /**
  * DocumentDetailModal component (spec 01 acceptance criteria):
  * extracted text rendered per document, extraction JSON section only
- * when non-null, accessible dialog behaviour (aria, Escape, focus).
+ * when non-null (structured rendering for frozen-contract payloads,
+ * raw-JSON fallback otherwise), accessible dialog behaviour (aria,
+ * Escape, focus).
  */
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
@@ -10,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import DocumentDetailModal from "@/components/DocumentDetailModal";
 import { fetchDocument } from "@/lib/api";
 import { makeDocumentDetail } from "@/test/fixtures";
+import type { DocumentDetail } from "@/lib/types";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -149,6 +152,156 @@ describe("DocumentDetailModal — extraction JSON section", () => {
     expect(extractionSection).toHaveTextContent('"metrics"');
     expect(extractionSection).toHaveTextContent('"tables"');
     expect(extractionSection).toHaveTextContent("42");
+  });
+});
+
+describe("DocumentDetailModal — structured extraction rendering", () => {
+  /** Renders the modal with a frozen-contract extraction payload. */
+  async function renderWithExtraction(
+    extraction: NonNullable<DocumentDetail["extraction"]>,
+  ): Promise<HTMLElement> {
+    fetchDocumentMock.mockResolvedValue(makeDocumentDetail({ extraction }));
+    renderModal();
+    await loaded();
+    return screen.getByRole("region", { name: "Extraction" });
+  }
+
+  it("renders metrics with name, value, unit and context", async () => {
+    const section = await renderWithExtraction({
+      entities: [],
+      metrics: [
+        {
+          name: "Revenue",
+          value: 1234.5,
+          unit: "EUR",
+          context: "Q3 2026, consolidated",
+        },
+      ],
+      tables: [],
+      facts: [],
+    });
+
+    expect(within(section).getByText("Revenue")).toBeInTheDocument();
+    expect(within(section).getByText("1234.5")).toBeInTheDocument();
+    expect(within(section).getByText("EUR")).toBeInTheDocument();
+    expect(
+      within(section).getByText("Q3 2026, consolidated"),
+    ).toBeInTheDocument();
+  });
+
+  it("renders metrics without unit or context", async () => {
+    const section = await renderWithExtraction({
+      entities: [],
+      metrics: [{ name: "Churn", value: 0.12, unit: null, context: null }],
+      tables: [],
+      facts: [],
+    });
+
+    expect(within(section).getByText("Churn")).toBeInTheDocument();
+    expect(within(section).getByText("0.12")).toBeInTheDocument();
+    expect(within(section).queryByText("null")).not.toBeInTheDocument();
+  });
+
+  it("renders tables with title, headers and rows", async () => {
+    const section = await renderWithExtraction({
+      entities: [],
+      metrics: [],
+      tables: [
+        {
+          title: "Sales",
+          headers: ["Quarter", "Amount"],
+          rows: [
+            ["Q1", "100"],
+            ["Q2", "200"],
+          ],
+        },
+      ],
+      facts: [],
+    });
+
+    expect(within(section).getByText("Sales")).toBeInTheDocument();
+    expect(
+      within(section).getByRole("columnheader", { name: "Quarter" }),
+    ).toBeInTheDocument();
+    expect(
+      within(section).getByRole("columnheader", { name: "Amount" }),
+    ).toBeInTheDocument();
+    expect(within(section).getByRole("cell", { name: "Q1" })).toBeInTheDocument();
+    expect(within(section).getByRole("cell", { name: "100" })).toBeInTheDocument();
+    expect(within(section).getByRole("cell", { name: "200" })).toBeInTheDocument();
+  });
+
+  it("falls back to a positional title for untitled tables", async () => {
+    const section = await renderWithExtraction({
+      entities: [],
+      metrics: [],
+      tables: [{ title: null, headers: ["a"], rows: [["1"]] }],
+      facts: [],
+    });
+
+    expect(within(section).getByText("Table 1")).toBeInTheDocument();
+  });
+
+  it("renders entities as 'name · type'", async () => {
+    const section = await renderWithExtraction({
+      entities: [
+        { name: "Acme Corp", type: "Organization" },
+        { name: "Jane Doe", type: "Person" },
+      ],
+      metrics: [],
+      tables: [],
+      facts: [],
+    });
+
+    // The name and type live in sibling spans; assert the joined rendering
+    // on the list item itself.
+    const acme = within(section).getByText("Acme Corp").closest("li");
+    expect(acme).toHaveTextContent("Acme Corp · Organization");
+    const jane = within(section).getByText("Jane Doe").closest("li");
+    expect(jane).toHaveTextContent("Jane Doe · Person");
+  });
+
+  it("renders facts as a list", async () => {
+    const section = await renderWithExtraction({
+      entities: [],
+      metrics: [],
+      tables: [],
+      facts: ["Founded in 1999", "HQ in Paris"],
+    });
+
+    expect(within(section).getByText("Founded in 1999")).toBeInTheDocument();
+    expect(within(section).getByText("HQ in Paris")).toBeInTheDocument();
+  });
+
+  it("shows an empty hint per subsection when every array is empty", async () => {
+    const section = await renderWithExtraction({
+      entities: [],
+      metrics: [],
+      tables: [],
+      facts: [],
+    });
+
+    expect(within(section).getByText("No metrics extracted.")).toBeInTheDocument();
+    expect(within(section).getByText("No tables extracted.")).toBeInTheDocument();
+    expect(within(section).getByText("No entities extracted.")).toBeInTheDocument();
+    expect(within(section).getByText("No facts extracted.")).toBeInTheDocument();
+  });
+
+  it("falls back to raw JSON for a malformed extraction without crashing", async () => {
+    // Metric value off-contract (string instead of number): the whole payload
+    // fails extractionSchema, so the modal must render raw JSON instead.
+    const malformed = {
+      entities: [],
+      metrics: [{ name: "Revenue", value: "1234.5", unit: null, context: null }],
+      tables: [],
+      facts: [],
+    };
+    const section = await renderWithExtraction(malformed);
+
+    expect(section).toHaveTextContent('"value": "1234.5"');
+    // Structured subsections are not rendered on the fallback path.
+    expect(within(section).queryByText("Metrics")).not.toBeInTheDocument();
+    expect(within(section).queryByText("Revenue")).not.toBeInTheDocument();
   });
 });
 
