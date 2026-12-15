@@ -1,11 +1,27 @@
 """FastAPI application entrypoint for dashboard_ai."""
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api import documents
 from app.config import settings
+from app.db import engine, init_db
+from app.ingestion.pipeline import shutdown_extractor_pool
 
-app = FastAPI(title="dashboard-ai-backend", version="0.1.0")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    """Prepare storage and the database before serving requests."""
+    await init_db()
+    yield
+    await shutdown_extractor_pool()
+    await engine.dispose()
+
+
+app = FastAPI(title="dashboard-ai-backend", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -14,6 +30,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(documents.router, prefix="/api")
 
 
 @app.get("/api/health")
