@@ -79,7 +79,7 @@ dashboard_ai/
 |---|---|---|
 | `/api/documents` | GET / POST | List / upload (multipart, multi-file or folder) |
 | `/api/documents/{id}` | GET / DELETE | Detail (text, extraction) / delete |
-| `/api/documents/{id}/retry` | POST | Re-run processing |
+| `/api/documents/{id}/retry` | POST | Re-run processing: from `error` (full re-run) or `extracted_text_only` (structuring only, text kept) |
 | `/api/chat` | POST (SSE) | Send a message, stream the agent reply |
 | `/api/conversations` | GET | List / reload conversations |
 | `/api/dashboards` | GET / POST | List / create |

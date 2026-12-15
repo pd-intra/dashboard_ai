@@ -15,7 +15,7 @@ from app import schemas
 from app.config import settings
 from app.db import session_factory
 from app.ingestion import storage
-from app.ingestion.pipeline import spawn_document_processing
+from app.ingestion.pipeline import spawn_document_processing, spawn_restructure
 from app.models import Document, Extraction
 
 logger = logging.getLogger(__name__)
@@ -162,25 +162,45 @@ async def delete_document(document_id: str) -> None:
 
 
 async def retry_document(document_id: str) -> Document:
-    """Re-run the pipeline for a document; only allowed from ``error``."""
+    """Re-run processing for a document (spec 01 retry).
+
+    From ``error``: full re-run (parsing + structuring). From
+    ``extracted_text_only``: structuring-only re-run — the stored text is
+    kept, no re-parse. Any other status: 409.
+    """
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         if document is None:
             raise HTTPException(status_code=404, detail="document not found")
-        if document.status != schemas.DocumentStatus.ERROR.value:
+        if document.status == schemas.DocumentStatus.ERROR.value:
+            document.status = schemas.DocumentStatus.PENDING.value
+            document.error = None
+            document.text = None
+            await session.commit()
+            restructure_only = False
+        elif document.status == schemas.DocumentStatus.EXTRACTED_TEXT_ONLY.value:
+            # Commit the new status before spawning the background task so
+            # the API response reflects it (the task does not run before
+            # the response is serialized). restructure_document expects
+            # ``extracting`` and a cleared ``error``.
+            document.status = schemas.DocumentStatus.EXTRACTING.value
+            document.error = None
+            await session.commit()
+            restructure_only = True
+        else:
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "only documents in error state can be retried "
-                    f"(current status: {document.status})"
+                    "only documents in error or extracted_text_only state "
+                    f"can be retried (current status: {document.status})"
                 ),
             )
-        document.status = schemas.DocumentStatus.PENDING.value
-        document.error = None
-        document.text = None
-        await session.commit()
         retry = document
-    spawn_document_processing(retry.id)
+
+    if restructure_only:
+        spawn_restructure(retry.id)
+    else:
+        spawn_document_processing(retry.id)
     return retry
 
 

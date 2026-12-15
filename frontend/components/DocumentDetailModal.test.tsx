@@ -102,6 +102,57 @@ describe("DocumentDetailModal — loading and content", () => {
     expect(screen.getByText("OCR engine unavailable")).toBeInTheDocument();
   });
 
+  it("labels a structuring failure 'Structuring warning' in amber (text-only)", async () => {
+    fetchDocumentMock.mockResolvedValue(
+      makeDocumentDetail({
+        status: "extracted_text_only",
+        error: "LLM structuring timed out after 300s",
+      }),
+    );
+    renderModal();
+    await loaded();
+
+    expect(
+      screen.getByText("Structuring warning", { selector: "dt" }),
+    ).toBeInTheDocument();
+    const reason = screen.getByText("LLM structuring timed out after 300s");
+    expect(reason.className).toContain("amber");
+    // Not presented as a hard error.
+    expect(
+      screen.queryByText("Error", { selector: "dt" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("labels a processing failure 'Error' in red (unchanged)", async () => {
+    fetchDocumentMock.mockResolvedValue(
+      makeDocumentDetail({ status: "error", error: "OCR engine unavailable" }),
+    );
+    renderModal();
+    await loaded();
+
+    expect(
+      screen.getByText("Error", { selector: "dt" }),
+    ).toBeInTheDocument();
+    const reason = screen.getByText("OCR engine unavailable");
+    expect(reason.className).toContain("red");
+    expect(
+      screen.queryByText("Structuring warning", { selector: "dt" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders no warning block when error is null", async () => {
+    fetchDocumentMock.mockResolvedValue(
+      makeDocumentDetail({ status: "extracted_text_only", error: null }),
+    );
+    renderModal();
+    await loaded();
+
+    expect(
+      screen.queryByText("Structuring warning", { selector: "dt" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Error", { selector: "dt" })).not.toBeInTheDocument();
+  });
+
   it("shows a message when the extracted text is null", async () => {
     fetchDocumentMock.mockResolvedValue(makeDocumentDetail({ text: null }));
     renderModal();

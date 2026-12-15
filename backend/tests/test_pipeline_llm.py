@@ -3,9 +3,10 @@
 - success -> status ``ready`` with the Extraction row persisted and all four
   keys serialized in the document detail;
 - LLM not configured / provider error / timeout / invalid JSON after retry
-  -> ``extracted_text_only`` (non-blocking), text preserved, ``error`` stays
-  ``None`` (spec 01: structuring failure is non-blocking; ``error`` is
-  reserved for retryable processing errors).
+  -> ``extracted_text_only`` (non-blocking), text preserved, and the failure
+  reason persisted on ``error`` (spec 01: structuring failure is
+  non-blocking; the reason is visible to the user and replaced by the
+  outcome of the next attempt — 2026-12-15 incident decision).
 
 Parsing runs through the real lightweight parsers on a tiny PDF; only the
 LLM seam is faked. No network, no real LLM, no fixed sleeps.
@@ -59,7 +60,7 @@ async def test_llm_not_configured_falls_back_to_text_only(
 ) -> None:
     """No model configured: structuring raises LLMNotConfiguredError, the
     document still ends usable as text-only (spec 01 acceptance: LLM
-    unavailable -> text-only mode), error stays None."""
+    unavailable -> text-only mode) with the reason persisted on ``error``."""
     db_path = isolated_app / "app.db"
 
     def not_configured(_config: object) -> FakeChatModel:
@@ -73,14 +74,14 @@ async def test_llm_not_configured_falls_back_to_text_only(
     document_id = response.json()["documents"][0]["id"]
 
     row = wait_for_status(db_path, document_id, "extracted_text_only")
-    assert row["error"] is None
+    assert row["error"] == "LLMNotConfiguredError: LLM not configured"
     assert row["text"] is not None
     assert "Hello ingestion world" in row["text"]
 
     detail = client.get(f"/api/documents/{document_id}").json()
     assert detail["status"] == "extracted_text_only"
     assert "Hello ingestion world" in detail["text"]
-    assert detail["error"] is None
+    assert detail["error"] == "LLMNotConfiguredError: LLM not configured"
     assert detail["extraction"] is None
     assert fetch_extraction_row(db_path, document_id) is None
 
@@ -89,7 +90,8 @@ async def test_llm_provider_error_falls_back_to_text_only(
     client: TestClient, isolated_app: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A provider failure (unreachable/auth/...) is non-blocking: the
-    document keeps its text and gets extracted_text_only."""
+    document keeps its text, gets extracted_text_only and the exception
+    reason is persisted on ``error``."""
     db_path = isolated_app / "app.db"
     model = FakeChatModel([RuntimeError("connection refused")])
     monkeypatch.setattr(structuring, "build_chat_model", lambda config: model)
@@ -98,7 +100,7 @@ async def test_llm_provider_error_falls_back_to_text_only(
     document_id = response.json()["documents"][0]["id"]
 
     row = wait_for_status(db_path, document_id, "extracted_text_only")
-    assert row["error"] is None
+    assert row["error"] == "RuntimeError: connection refused"
     assert "Keep my text" in row["text"]
     detail = client.get(f"/api/documents/{document_id}").json()
     assert detail["status"] == "extracted_text_only"
@@ -125,7 +127,8 @@ async def test_structuring_timeout_falls_back_to_text_only(
     document_id = response.json()["documents"][0]["id"]
 
     row = wait_for_status(db_path, document_id, "extracted_text_only")
-    assert row["error"] is None
+    # The timeout is formatted with ``.0f``: 0.05 renders as "0".
+    assert row["error"] == "LLM structuring timed out after 0s"
     assert "Timed out" in row["text"]
 
 
@@ -142,7 +145,8 @@ async def test_invalid_json_after_retry_falls_back_to_text_only(
     document_id = response.json()["documents"][0]["id"]
 
     row = wait_for_status(db_path, document_id, "extracted_text_only")
-    assert row["error"] is None
+    assert row["error"] is not None
+    assert row["error"].startswith("StructuringError: invalid JSON after retry:")
     assert "Some text" in row["text"]
     assert model.call_count == 2
     detail = client.get(f"/api/documents/{document_id}").json()

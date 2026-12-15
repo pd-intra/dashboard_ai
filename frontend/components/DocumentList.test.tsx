@@ -1,7 +1,9 @@
 /**
  * DocumentList component (spec 01 "Document list"): rows with filename,
  * type, size, date and color-coded status badge; loading/empty/error
- * states; view-text, delete-with-confirm and retry (error only) actions.
+ * states; view-text, delete-with-confirm actions, Retry (error only) and
+ * Re-structure (extracted_text_only, 2026-12-15 incident) with the
+ * color-coded reason line (red for error, amber for structuring warnings).
  */
 
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -165,7 +167,7 @@ describe("DocumentList — actions", () => {
     );
   });
 
-  it("renders Retry with the error reason only for failed documents", async () => {
+  it("renders Retry with the error reason in red only for error documents", async () => {
     const user = userEvent.setup();
     renderList({
       documents: [
@@ -180,17 +182,84 @@ describe("DocumentList — actions", () => {
       ],
     });
 
-    // The healthy row has no Retry button.
+    // The healthy row has no action button at all.
+    const okRow = rowOf("report.pdf");
     expect(
-      rowOf("report.pdf").queryByRole("button", { name: "Retry" }),
+      okRow.queryByRole("button", { name: "Retry" }),
+    ).not.toBeInTheDocument();
+    expect(
+      okRow.queryByRole("button", { name: "Re-structure" }),
     ).not.toBeInTheDocument();
 
-    // The failed row shows its reason and a Retry button.
-    expect(rowOf("broken.docx").getByText("PDF parsing failed.")).toBeInTheDocument();
-    await user.click(
-      rowOf("broken.docx").getByRole("button", { name: "Retry" }),
-    );
+    // The failed row shows its reason in red and a Retry button.
+    const badRow = rowOf("broken.docx");
+    const reason = badRow.getByText("PDF parsing failed.");
+    expect(reason.className).toContain("red");
+    await user.click(badRow.getByRole("button", { name: "Retry" }));
     expect(onRetryMock).toHaveBeenCalledWith("bad");
+  });
+
+  it("renders Re-structure for extracted_text_only documents and calls onRetry", async () => {
+    const user = userEvent.setup();
+    renderList({
+      documents: [
+        makeDocument({
+          id: "text-only",
+          filename: "scan.png",
+          file_type: "image",
+          status: "extracted_text_only",
+          error: "LLM structuring timed out after 300s",
+        }),
+      ],
+    });
+
+    const row = rowOf("scan.png");
+    // A text-only document offers "Re-structure", not "Retry".
+    expect(
+      row.queryByRole("button", { name: "Retry" }),
+    ).not.toBeInTheDocument();
+    await user.click(row.getByRole("button", { name: "Re-structure" }));
+    expect(onRetryMock).toHaveBeenCalledWith("text-only");
+  });
+
+  it("shows the structuring reason in amber for extracted_text_only documents", () => {
+    renderList({
+      documents: [
+        makeDocument({
+          id: "text-only",
+          status: "extracted_text_only",
+          error: "RuntimeError: connection refused",
+        }),
+      ],
+    });
+
+    const reason = rowOf("report.pdf").getByText(
+      "RuntimeError: connection refused",
+    );
+    expect(reason.className).toContain("amber");
+  });
+
+  it("renders the Re-structure button but no reason line when error is null", () => {
+    renderList({
+      documents: [
+        makeDocument({
+          id: "text-only",
+          filename: "quiet.png",
+          file_type: "image",
+          status: "extracted_text_only",
+          error: null,
+        }),
+      ],
+    });
+
+    const row = rowOf("quiet.png");
+    expect(
+      row.getByRole("button", { name: "Re-structure" }),
+    ).toBeInTheDocument();
+    // No reason paragraph at all (the amber badge is a <span>, not a <p>).
+    const item = screen.getByText("quiet.png").closest("li");
+    expect(item?.querySelector("p.text-amber-700")).toBeNull();
+    expect(item?.querySelector("p.text-red-700")).toBeNull();
   });
 
   it("surfaces the error returned by a failed retry", async () => {

@@ -154,20 +154,29 @@ def seed_document(
     document_id: str,
     status: str,
     created_at: str = "2026-01-01 00:00:00.000000",
+    text: str | None = None,
+    error: str | None = None,
 ) -> None:
-    """Insert a document row directly (for list/ordering/status-shape tests)."""
+    """Insert a document row directly (for list/ordering/status-shape tests).
+
+    ``text`` optionally seeds the extracted text (e.g. a document that is
+    ``extracted_text_only`` but already has stored text for a restructure
+    retry); ``error`` optionally seeds a persisted reason.
+    """
     connection = sqlite3.connect(db_path)
     try:
         connection.execute(
             "INSERT INTO documents "
             "(id, filename, size_bytes, file_type, status, error, text, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?)",
+            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 document_id,
                 f"{document_id}.pdf",
                 10,
                 "pdf",
                 status,
+                error,
+                text,
                 created_at,
                 created_at,
             ),

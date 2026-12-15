@@ -155,8 +155,20 @@ export default function DocumentDetailModal({
               </div>
               {detail.error !== null && (
                 <div className="col-span-2 sm:col-span-3">
-                  <dt className="text-neutral-500">Error</dt>
-                  <dd className="font-medium text-red-700">{detail.error}</dd>
+                  <dt className="text-neutral-500">
+                    {detail.status === "extracted_text_only"
+                      ? "Structuring warning"
+                      : "Error"}
+                  </dt>
+                  <dd
+                    className={
+                      detail.status === "extracted_text_only"
+                        ? "font-medium text-amber-700"
+                        : "font-medium text-red-700"
+                    }
+                  >
+                    {detail.error}
+                  </dd>
                 </div>
               )}
             </dl>

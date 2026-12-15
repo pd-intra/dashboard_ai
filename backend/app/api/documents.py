@@ -59,6 +59,7 @@ async def delete_document(document_id: str) -> None:
 
 @router.post("/{document_id}/retry", response_model=schemas.Document)
 async def retry_document(document_id: str) -> schemas.Document:
-    """Re-run processing for a document in error state."""
+    """Re-run processing: full re-run from ``error``, structuring-only from
+    ``extracted_text_only`` (spec 01)."""
     document = await document_service.retry_document(document_id)
     return document_service.to_document(document)

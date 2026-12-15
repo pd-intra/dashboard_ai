@@ -165,7 +165,10 @@ export async function deleteDocument(id: string): Promise<void> {
   }
 }
 
-/** Re-runs processing for a document in status "error". */
+/**
+ * Re-runs processing for a document: full re-run from status "error",
+ * structuring-only (text kept) from "extracted_text_only".
+ */
 export async function retryDocument(id: string): Promise<Document> {
   return request(
     `/api/documents/${encodeURIComponent(id)}/retry`,

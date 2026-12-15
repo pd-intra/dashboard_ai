@@ -3,7 +3,8 @@
 /**
  * DocumentList — table of ingested documents (spec 01): filename, type
  * badge, human-readable size, date and color-coded status badge, plus
- * per-document actions (view text, delete with confirm, retry on error).
+ * per-document actions (view text, delete with confirm, retry on error,
+ * re-structure for text-only documents).
  */
 
 import { useState } from "react";
@@ -25,7 +26,11 @@ interface DocumentListProps {
   onView: (id: string) => void;
   /** Deletes a document; resolves with an error message or null on success. */
   onDelete: (id: string) => Promise<string | null>;
-  /** Retries processing of a failed document. */
+  /**
+   * Re-runs processing: full re-run for a document in status "error",
+   * structuring-only for "extracted_text_only". Resolves with an error
+   * message or null on success.
+   */
   onRetry: (id: string) => Promise<string | null>;
 }
 
@@ -130,6 +135,10 @@ export default function DocumentList({
                 {doc.status === "error" && doc.error !== null && (
                   <p className="mt-1 text-xs text-red-700">{doc.error}</p>
                 )}
+                {doc.status === "extracted_text_only" &&
+                  doc.error !== null && (
+                    <p className="mt-1 text-xs text-amber-700">{doc.error}</p>
+                  )}
               </div>
 
               <span
@@ -146,14 +155,15 @@ export default function DocumentList({
                 >
                   View text
                 </button>
-                {doc.status === "error" && (
+                {(doc.status === "error" ||
+                  doc.status === "extracted_text_only") && (
                   <button
                     type="button"
                     disabled={busyId === doc.id}
                     onClick={() => void runAction(doc.id, () => onRetry(doc.id))}
                     className="rounded border border-neutral-300 px-2.5 py-1 text-xs font-medium hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    Retry
+                    {doc.status === "error" ? "Retry" : "Re-structure"}
                   </button>
                 )}
                 <button

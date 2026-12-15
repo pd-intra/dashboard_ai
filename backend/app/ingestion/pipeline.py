@@ -7,11 +7,22 @@ runs in a dedicated worker *process* (``ProcessPoolExecutor`` with the
 long stretches during CPU inference, which starves the uvicorn event loop
 (observable as multi-second request stalls). A separate process keeps the
 API responsive regardless of OCR load. Extraction is serialized (one
-worker) to bound the memory footprint of the OCR models. LLM structuring
-(spec 01 step 4) then runs in-process as an async call; any failure there is
-non-blocking and leaves the document usable as text-only
-(``extracted_text_only``). Indexing (M3) hooks in after the ``ready``
-transition without changing this flow.
+worker) to bound the memory footprint of the OCR models.
+
+LLM structuring (spec 01 step 4) runs in-process as an async call,
+serialized across documents by a ``Semaphore(1)``: simultaneous uploads
+must not contend on a single local model (2026-12-15 incident: concurrent
+structuring calls blew the per-call timeout). The per-call timeout clock
+starts only once the call actually runs, so queueing never eats the budget.
+Any failure is non-blocking: the document stays usable as text-only
+(``extracted_text_only``) and the failure reason is persisted on the
+document (``error``), replaced by the outcome of the next attempt.
+
+Resume path: ``spawn_restructure`` / ``restructure_document`` re-run
+structuring only for ``extracted_text_only`` documents (the stored text is
+kept, no re-parse); without text it falls back to the full pipeline.
+Indexing (M3) hooks in after the ``ready`` transition without changing
+this flow.
 """
 
 import asyncio
@@ -25,7 +36,7 @@ from app.db import session_factory
 from app.ingestion import ocr, parsers, storage
 from app.ingestion.structuring import structure_text
 from app.models import Document, Extraction
-from app.schemas import DocumentStatus
+from app.schemas import DocumentStatus, ExtractionResult
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +46,22 @@ _background_tasks: set[asyncio.Task[None]] = set()
 # Lazily created process pool used for text extraction.
 _extractor_pool: ProcessPoolExecutor | None = None
 
-# Upper bound for one LLM structuring call (spec 01 step 4).
-STRUCTURE_TIMEOUT_SECONDS = 120.0
+# Upper bound for one LLM structuring call (spec 01 step 4). 300 s: the
+# previous 120 s budget had no margin on large real-world documents
+# (2026-12-15 incident: the smallest of 7 simultaneous uploads took 107 s
+# in isolation). Read as a module attribute at call time so tests can
+# monkeypatch it.
+STRUCTURE_TIMEOUT_SECONDS = 300.0
+
+# Structuring serialization (spec 01 step 4): one LLM call at a time so
+# simultaneous uploads do not contend on a single local model. Created
+# lazily on first use and rebound when the running event loop changes:
+# asyncio primitives bind to the loop that first awaits them, while tests
+# run on fresh loops per test (pytest-asyncio / TestClient) — a single
+# module-level instance would otherwise raise "bound to a different event
+# loop". Setting the globals back to None resets the semaphore (tests).
+_structure_semaphore: asyncio.Semaphore | None = None
+_structure_semaphore_loop: asyncio.AbstractEventLoop | None = None
 
 
 def _get_extractor_pool() -> ProcessPoolExecutor:
@@ -46,6 +71,16 @@ def _get_extractor_pool() -> ProcessPoolExecutor:
         context = multiprocessing.get_context("spawn")
         _extractor_pool = ProcessPoolExecutor(max_workers=1, mp_context=context)
     return _extractor_pool
+
+
+def _get_structure_semaphore() -> asyncio.Semaphore:
+    """Return the shared structuring semaphore, creating/rebinding it lazily."""
+    global _structure_semaphore, _structure_semaphore_loop
+    loop = asyncio.get_running_loop()
+    if _structure_semaphore is None or _structure_semaphore_loop is not loop:
+        _structure_semaphore = asyncio.Semaphore(1)
+        _structure_semaphore_loop = loop
+    return _structure_semaphore
 
 
 async def shutdown_extractor_pool() -> None:
@@ -59,6 +94,13 @@ async def shutdown_extractor_pool() -> None:
 def spawn_document_processing(document_id: str) -> None:
     """Start processing one document in the background (fire and forget)."""
     task = asyncio.create_task(process_document(document_id))
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+
+
+def spawn_restructure(document_id: str) -> None:
+    """Start structuring-only processing in the background (fire and forget)."""
+    task = asyncio.create_task(restructure_document(document_id))
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
@@ -85,18 +127,72 @@ async def _mark_text_only(document_id: str, reason: str) -> None:
     """Mark a document ``extracted_text_only`` after a structuring failure.
 
     Non-blocking by spec (01): the extracted text stays queryable. The
-    failure reason is logged only — ``document.error`` is reserved for
-    retryable processing errors (frozen retry semantics).
+    failure reason is persisted on the document (``error``) so the user can
+    see why structuring failed; it is replaced by the outcome of the next
+    attempt (spec 01, 2026-12-15 incident decision — the previous
+    log-only behavior left failures invisible).
     """
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         if document is None:
             return
         document.status = DocumentStatus.EXTRACTED_TEXT_ONLY.value
+        document.error = reason
         await session.commit()
     logger.warning(
         "Document %s finished as extracted_text_only: %s", document_id, reason
     )
+
+
+async def _structure_with_guard(document_id: str, text: str) -> ExtractionResult | None:
+    """Run one structuring call under the serialization semaphore.
+
+    Returns the structured result, or ``None`` when the call timed out or
+    failed — in that case the document is marked ``extracted_text_only``
+    with the failure reason persisted. The timeout clock starts only after
+    the semaphore is acquired: queueing behind other documents must not
+    eat the per-call budget.
+    """
+    async with _get_structure_semaphore():
+        try:
+            return await asyncio.wait_for(
+                structure_text(text), timeout=STRUCTURE_TIMEOUT_SECONDS
+            )
+        except TimeoutError:
+            await _mark_text_only(
+                document_id,
+                f"LLM structuring timed out after {STRUCTURE_TIMEOUT_SECONDS:.0f}s",
+            )
+        except Exception as exc:
+            await _mark_text_only(document_id, f"{type(exc).__name__}: {exc}")
+    return None
+
+
+async def _apply_structured_result(document_id: str, result: ExtractionResult) -> None:
+    """Persist a successful structuring result (shared by both flows).
+
+    Upserts the Extraction row with the frozen contract payload, moves the
+    document to ``ready`` and clears any previous ``error``.
+    """
+    async with session_factory() as session:
+        document = await session.get(Document, document_id)
+        if document is None:
+            return
+        payload = {
+            "entities": [entity.model_dump() for entity in result.entities],
+            "metrics": [metric.model_dump() for metric in result.metrics],
+            "tables": [table.model_dump() for table in result.tables],
+            "facts": result.facts,
+        }
+        existing = document.extraction  # loaded via selectin
+        if existing is None:
+            document.extraction = Extraction(document_id=document_id, **payload)
+        else:
+            for column, value in payload.items():
+                setattr(existing, column, value)
+        document.status = DocumentStatus.READY.value
+        document.error = None
+        await session.commit()
 
 
 async def process_document(document_id: str) -> None:
@@ -133,41 +229,51 @@ async def process_document(document_id: str) -> None:
         document.status = DocumentStatus.EXTRACTING.value
         await session.commit()
 
-    # Step 4: LLM structuring (spec 01). In-process async call with a
-    # bounded timeout; failures are non-blocking (text-only fallback).
-    try:
-        result = await asyncio.wait_for(
-            structure_text(text), timeout=STRUCTURE_TIMEOUT_SECONDS
-        )
-    except TimeoutError:
-        await _mark_text_only(
-            document_id,
-            f"LLM structuring timed out after {STRUCTURE_TIMEOUT_SECONDS:.0f}s",
-        )
-        return
-    except Exception as exc:
-        await _mark_text_only(document_id, f"{type(exc).__name__}: {exc}")
+    # Step 4: LLM structuring (spec 01), serialized across documents by
+    # the semaphore in _structure_with_guard. Failures are non-blocking:
+    # text-only fallback with the reason persisted.
+    result = await _structure_with_guard(document_id, text)
+    if result is None:
         return
 
+    await _apply_structured_result(document_id, result)
+    logger.info(
+        "Document %s ready (%d chars extracted, structured)", document_id, len(text)
+    )
+
+
+async def restructure_document(document_id: str) -> None:
+    """Re-run structuring only for a document that already has text.
+
+    Resume path for ``extracted_text_only`` (spec 01 retry): the stored
+    text is kept, no re-parse. The caller (retry service) has already set
+    ``status = extracting`` and cleared ``error``. If the text is missing
+    or empty the document cannot resume: it goes back to ``pending`` and
+    the full pipeline is spawned instead.
+    """
     async with session_factory() as session:
         document = await session.get(Document, document_id)
         if document is None:
             return
-        payload = {
-            "entities": [entity.model_dump() for entity in result.entities],
-            "metrics": [metric.model_dump() for metric in result.metrics],
-            "tables": [table.model_dump() for table in result.tables],
-            "facts": result.facts,
-        }
-        existing = document.extraction  # loaded via selectin
-        if existing is None:
-            document.extraction = Extraction(document_id=document_id, **payload)
-        else:
-            for column, value in payload.items():
-                setattr(existing, column, value)
-        document.status = DocumentStatus.READY.value
-        document.error = None
-        await session.commit()
+        text = document.text
+
+    if not text:
+        async with session_factory() as session:
+            document = await session.get(Document, document_id)
+            if document is None:
+                return
+            document.status = DocumentStatus.PENDING.value
+            await session.commit()
+        spawn_document_processing(document_id)
+        return
+
+    result = await _structure_with_guard(document_id, text)
+    if result is None:
+        return
+
+    await _apply_structured_result(document_id, result)
     logger.info(
-        "Document %s ready (%d chars extracted, structured)", document_id, len(text)
+        "Document %s ready (%d chars, re-structured without re-parse)",
+        document_id,
+        len(text),
     )

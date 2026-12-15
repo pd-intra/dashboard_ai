@@ -23,8 +23,13 @@ structured data usable in dashboards, queryable by the chat agent (spec 02).
 4. **LLM structuring**: JSON extraction matching the schema:
    - `entities` (named entities), `metrics` (numeric values with unit and context),
      `tables` (headers + rows), `facts` (key statements).
-   - Failure (LLM unavailable, invalid JSON after retry) ⇒ document goes to
-     `extracted_text_only`: **non-blocking**, text remains queryable.
+   - Failure (LLM unavailable, timeout, invalid JSON after retry) ⇒ document goes to
+     `extracted_text_only`: **non-blocking**, text remains queryable; the failure
+     reason is persisted on the document (visible via `error`) and replaced by the
+     outcome of the next attempt.
+   - Structuring calls are **serialized** (one at a time): simultaneous uploads must
+     not contend on a single local model (2026-12-15 incident: concurrent structuring
+     calls blew the per-call timeout ⇒ every document landed in `extracted_text_only`).
 5. **Indexing**: text chunks (~800 tokens, ~100 overlap) + structured data, stored and
    indexed (see spec 03 §RAG).
 6. Status `ready` (or `error` with reason, retryable).
@@ -34,7 +39,10 @@ structured data usable in dashboards, queryable by the chat agent (spec 02).
 `pending → parsing → extracting → ready | error | extracted_text_only`
 
 - Document list: name, type, size, date, status.
-- Retry on error; deleting a document ⇒ purge file and derived data.
+- Retry: from `error` ⇒ full re-run (parsing + structuring); from
+  `extracted_text_only` ⇒ **structuring-only** re-run (extracted text is kept, no
+  re-parse; uses the current LLM config). Any other status ⇒ 409.
+- Deleting a document ⇒ purge file and derived data.
 
 ## Acceptance criteria
 
@@ -42,6 +50,7 @@ structured data usable in dashboards, queryable by the chat agent (spec 02).
 - [ ] Extracted text viewable per document.
 - [ ] Extraction JSON visible (at least `metrics` and `tables`) on a structured document.
 - [ ] LLM unavailable during structuring → document still usable in text-only mode.
+- [ ] Retry from `extracted_text_only` re-structures with the current LLM config → `ready`.
 - [ ] Deleting a document ⇒ no leftover file or derived data.
 
 ## OCR decision (M1)
