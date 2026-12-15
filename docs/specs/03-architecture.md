@@ -1,0 +1,90 @@
+# Spec 03 — Architecture & stack
+
+## Stack (decided)
+
+| Area | Choice |
+|---|---|
+| Backend | FastAPI (Python 3.11+), Pydantic v2, async |
+| Agent | **LangGraph** (`StateGraph`, `ToolNode`, checkpointer) + LangChain (chat models, tools) |
+| App persistence | SQLite via SQLAlchemy 2.x |
+| Agent persistence | LangGraph SQLite checkpointer (`AsyncSqliteSaver`) |
+| Files | `data/uploads/` + `data/extracted/` (gitignored) |
+| Parsing | pdfplumber, python-docx, PaddleOCR (PP-OCRv5) |
+| Frontend | Next.js (App Router, TypeScript strict), Tailwind CSS |
+| Charts | Recharts |
+| Streaming | SSE (`text/event-stream`) fed by LangGraph `astream` |
+| Quality | ruff + mypy (Python), ESLint (TS), pytest |
+
+## Target structure
+
+```
+dashboard_ai/
+├── Agent.md
+├── docs/
+│   ├── specs/
+│   │   ├── 01-ingestion.md
+│   │   ├── 02-chat-dashboards.md
+│   │   └── 03-architecture.md
+│   └── roadmap.md
+├── backend/
+│   ├── app/
+│   │   ├── main.py           # FastAPI app, CORS, router mounting
+│   │   ├── config.py         # pydantic-settings (env + runtime overrides)
+│   │   ├── db.py             # SQLAlchemy session, SQLite engine
+│   │   ├── models.py         # Document, Extraction, Conversation, Message, Dashboard, Widget
+│   │   ├── schemas.py        # Pydantic schemas (API + LLM contracts)
+│   │   ├── api/              # routers: uploads, documents, chat (SSE), dashboards, settings
+│   │   ├── ingestion/        # parsers (pdf/docx/image), OCR, chunking, LLM structuring
+│   │   ├── llm/              # registry.py (runtime config), factory.py (config → chat model)
+│   │   ├── agent/            # graph.py (StateGraph), tools.py, state.py, prompts.py
+│   │   └── services/         # cross-cutting business logic
+│   ├── tests/
+│   └── pyproject.toml
+├── frontend/
+│   ├── app/                  # / (upload + documents), /chat
+│   ├── components/           # UploadZone, DocumentList, ChatPanel, DashboardGrid,
+│   │                         # WidgetChart, LLMSettingsModal
+│   ├── lib/                  # typed API client, SSE, widget types (zod)
+│   └── package.json
+└── data/                     # uploads + extracted (gitignored)
+```
+
+## LLM abstraction (local by default, hot-configurable)
+
+- No hardcoded provider: an `LLMRegistry` holds the current config
+  (provider, model, `base_url`, API key), initialized from the environment and modifiable
+  via the `settings` API (chat modal).
+- `factory.py` builds the LangChain chat model from the registry:
+  - `ollama` (default) → `ChatOllama` (`langchain-ollama`, endpoint `localhost:11434`);
+  - `openai` → `ChatOpenAI` (`langchain-openai`);
+  - `anthropic` → `ChatAnthropic` (`langchain-anthropic`).
+  - `init_chat_model` is an acceptable option if the registry config maps onto it.
+- The LangGraph graph receives the chat model **on every run** (fetched from the registry,
+  never at import time) ⇒ any config change takes effect on the next message.
+- Embeddings go through the registry as well (e.g. Ollama `nomic-embed-text`).
+
+## RAG / document search
+
+- MVP: text chunks (spec 01) + structured data JSON queryable by the agent.
+- Vector store: **`sqlite-vec`** (decided) — everything stays in SQLite.
+- `search_documents` = hybrid search (semantic + keyword), returns chunks with their
+  source (document + position).
+
+## API (MVP surface)
+
+| Endpoint | Method | Role |
+|---|---|---|
+| `/api/documents` | GET / POST | List / upload (multipart, multi-file or folder) |
+| `/api/documents/{id}` | GET / DELETE | Detail (text, extraction) / delete |
+| `/api/documents/{id}/retry` | POST | Re-run processing |
+| `/api/chat` | POST (SSE) | Send a message, stream the agent reply |
+| `/api/conversations` | GET | List / reload conversations |
+| `/api/dashboards` | GET / POST | List / create |
+| `/api/dashboards/{id}` | PUT / DELETE | Rename + widgets / delete |
+| `/api/settings/llm` | GET / PUT | LLM config (keys masked in GET) |
+
+## Security
+
+- No auth at MVP (single local user) — CORS restricted to the frontend origin.
+- API keys: server-side only, never returned in clear.
+- Uploaded files: size/type validation, sanitized paths, never executed.

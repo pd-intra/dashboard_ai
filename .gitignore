@@ -1,0 +1,28 @@
+# --- Python (backend) ---
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# --- Node / Next.js (frontend) ---
+node_modules/
+.next/
+out/
+
+# --- Secrets & env (keep .env.example committed) ---
+.env
+!.env.example
+
+# --- App data (uploads, extracted files) ---
+data/
+
+# --- Reference apps cloned for architectural inspiration ---
+references/
+
+# --- OS ---
+.DS_Store
+Thumbs.db

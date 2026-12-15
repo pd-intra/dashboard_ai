@@ -1,0 +1,73 @@
+# Spec 02 — Chat & dashboards (step 2)
+
+## Goal
+
+The user chats with an agent that queries the ingested documents and **builds
+dashboards**: interactive charts generated on demand, displayed side by side with the chat.
+
+## Agent (LangGraph)
+
+- `StateGraph` (Python):
+  - `agent` node: chat model call with `bind_tools([...])`;
+  - `tools` node: `ToolNode` (parallel execution + error handling);
+  - conditional edge `should_continue`: `tool_calls` → `tools` → `agent`, otherwise `END`.
+  - The `create_react_agent` prebuilt is acceptable as a starting point if it covers the need.
+- **Checkpointer**: `AsyncSqliteSaver` (`langgraph.checkpoint.sqlite.aio`), keyed by
+  `thread_id` = conversation id ⇒ persistence, resume after refresh.
+- **Streaming**: `astream` (`messages` mode for LLM tokens, `updates`/`custom` modes for
+  tool events and widget specs) relayed to the frontend as **SSE**.
+- **System prompt**: written in English; the agent replies in the language of the user's
+  latest message (default English). Role: BI agent. Rules: widget contract (§ below),
+  "answer from ingested documents and cite sources".
+
+## Tools
+
+| Tool | Role |
+|---|---|
+| `search_documents(query)` | RAG search + structured data across ingested documents |
+| `list_documents()` | List available documents (name, date, status) |
+| `create_dashboard(title, widgets)` | Create (or replace) a dashboard with a list of widgets |
+| `update_dashboard(dashboard_id, widgets)` | Update an existing dashboard |
+| `remove_widget(dashboard_id, widget_id)` | Remove a widget |
+
+## Widget contract (critical)
+
+The agent **never** renders HTML/JS: it emits JSON specs validated by the backend
+(Pydantic) then the frontend (zod). Type whitelist: `bar | line | pie | area | kpi | table`.
+
+```json
+{
+  "type": "bar",
+  "title": "Sales per month",
+  "data": [{ "label": "Jan", "value": 120 }],
+  "config": { "xKey": "label", "yKey": "value", "color": "#2563eb", "unit": "€" }
+}
+```
+
+- A dashboard = ordered widget list + simple grid layout.
+- Invalid widget ⇒ visible error on the frontend, no crash; the agent receives the
+  failure reason as a tool result and can correct it.
+
+## Frontend rendering
+
+- `/chat` page: `ChatPanel` (streamed messages, tool-call state) + `DashboardGrid`.
+- `bar|line|pie|area` → Recharts charts; `kpi` → value card; `table` → table.
+- MVP interactions: tooltips, legend, responsive. (Click-to-drill: out of MVP scope.)
+- Dashboard management: rename, delete, reload on startup (SQLite persistence).
+
+## LLM configuration (from the chat)
+
+- `LLMSettingsModal` accessible from the chat: provider (`ollama` default / `openai` /
+  `anthropic`), model, base URL (Ollama endpoint), API key.
+- Stored server-side in the `LLMRegistry` (spec 03), **hot-reloaded**: the next message
+  uses the new config.
+- Keys never returned in clear by the API (masked display).
+- Quick model selector in the chat header (models known to the registry).
+
+## Acceptance criteria
+
+- [ ] "Build me a sales dashboard" from ingested invoices → ≥ 2 interactive charts rendered.
+- [ ] Refresh → conversation and dashboards restored (checkpointer + persistence).
+- [ ] Ollama → OpenAI switch from the modal → next reply uses the new provider.
+- [ ] Question about an ingested document → answer grounded in content, source cited.
+- [ ] Invalid widget → graceful error, agent corrects or apologizes, no crash.
