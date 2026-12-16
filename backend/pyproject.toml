@@ -28,6 +28,14 @@ dependencies = [
     "langchain-ollama>=0.2",
     "langchain-openai>=0.2",
     "langchain-anthropic>=0.3",
+    # Agent runtime (spec 02/03): StateGraph + ToolNode + astream streaming,
+    # and the SQLite checkpointer (AsyncSqliteSaver) for conversation resume.
+    "langgraph>=1.0",
+    "langgraph-checkpoint-sqlite>=3.0",
+    # Vector search inside SQLite (spec 03 §RAG): the vec0 virtual table for
+    # KNN over chunk embeddings. No other vector store: everything stays in
+    # one SQLite file. FTS5 (keyword search) is built into SQLite itself.
+    "sqlite-vec>=0.1",
 ]
 
 [project.optional-dependencies]
@@ -72,7 +80,8 @@ mypy_path = ["."]
 packages = ["app"]
 plugins = ["pydantic.mypy"]
 
-# Third-party ingestion libraries without type information (M1).
+# Third-party ingestion libraries without type information (M1) plus
+# sqlite-vec (M3: bundles the vec0 extension, ships no stubs).
 [[tool.mypy.overrides]]
 module = [
     "pdfplumber.*",
@@ -80,5 +89,6 @@ module = [
     "paddleocr.*",
     "paddle.*",
     "aiosqlite.*",
+    "sqlite_vec.*",
 ]
 ignore_missing_imports = true

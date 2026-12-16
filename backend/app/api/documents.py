@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 
 from app import schemas
+from app.ingestion import indexing
 from app.services import documents as document_service
 
 router = APIRouter(prefix="/documents", tags=["documents"])
@@ -38,6 +39,17 @@ async def upload_documents(
         documents=[document_service.to_document(document) for document in accepted],
         rejected=rejected,
     )
+
+
+@router.post("/reindex", status_code=status.HTTP_202_ACCEPTED)
+async def reindex_documents() -> None:
+    """Re-chunk and re-embed every indexable document in the background.
+
+    Returns 202 immediately; the run replaces the search index of each
+    ``ready`` / ``extracted_text_only`` document. Per-document failures
+    are logged and skipped, never abort the whole run (spec 03 §RAG).
+    """
+    indexing.spawn_reindex_all()
 
 
 @router.get("/{document_id}", response_model=schemas.DocumentDetail)

@@ -86,8 +86,72 @@ class LlmProvider(StrEnum):
     ANTHROPIC = "anthropic"
 
 
+class EmbeddingsSettingsView(BaseModel):
+    """Current embeddings configuration (M3, frozen contract).
+
+    Same masking rules as the chat configuration: ``api_key_masked`` is
+    ``null`` when no key is set; the real key is never returned.
+    """
+
+    provider: LlmProvider
+    model: str
+    base_url: str | None
+    api_key_masked: str | None
+
+
+class EmbeddingsSettingsUpdate(BaseModel):
+    """Partial embeddings update inside ``PUT /api/settings/llm``.
+
+    Every field is optional (partial object): omitted fields keep the
+    stored value. ``api_key`` ``null``/absent keeps the existing key; a
+    non-empty string replaces it. ``base_url``, when given, must be a
+    valid http(s) URL. Same validation rules as the chat update.
+    """
+
+    provider: LlmProvider | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+
+    @field_validator("model")
+    @classmethod
+    def model_not_empty(cls, value: str | None) -> str | None:
+        """A given model name must be a non-empty string."""
+        if value is None:
+            return None
+        if not value.strip():
+            raise ValueError("model must be a non-empty string")
+        return value.strip()
+
+    @field_validator("base_url")
+    @classmethod
+    def base_url_is_valid(cls, value: str | None) -> str | None:
+        """Validate ``base_url`` as an http(s) URL, keeping the string as given."""
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            return None
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.netloc:
+            raise ValueError("base_url must be a valid http(s) URL")
+        return value
+
+    @field_validator("api_key")
+    @classmethod
+    def api_key_trimmed(cls, value: str | None) -> str | None:
+        """Treat an empty/whitespace-only key as ``None`` (keep the existing one)."""
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
 class LlmSettingsView(BaseModel):
     """Current LLM configuration as returned by ``GET``/``PUT /api/settings/llm``.
+
+    The flat chat fields are the frozen M2 contract; ``embeddings`` (M3) is
+    an additive nested object with the same shape and masking rules.
 
     ``api_key_masked`` is ``null`` when no key is set, otherwise a masked
     preview built from the last characters. The real key is never returned.
@@ -97,6 +161,7 @@ class LlmSettingsView(BaseModel):
     model: str
     base_url: str | None
     api_key_masked: str | None
+    embeddings: EmbeddingsSettingsView
 
 
 class LlmSettingsUpdate(BaseModel):
@@ -104,12 +169,15 @@ class LlmSettingsUpdate(BaseModel):
 
     ``api_key`` ``null`` or absent keeps the existing key; a non-empty
     string replaces it. ``base_url``, when given, must be a valid http(s) URL.
+    ``embeddings`` (M3) is an optional partial object; when absent, the
+    stored embeddings configuration is left untouched.
     """
 
     provider: LlmProvider
     model: str
     base_url: str | None = None
     api_key: str | None = None
+    embeddings: EmbeddingsSettingsUpdate | None = None
 
     @field_validator("model")
     @classmethod
@@ -182,3 +250,76 @@ class ExtractionResult(BaseModel):
     metrics: list[ExtractionMetric] = Field(default_factory=list)
     tables: list[ExtractionTable] = Field(default_factory=list)
     facts: list[str] = Field(default_factory=list)
+
+
+# --- Chat & conversations (spec 02: /api/chat, /api/conversations) ----------
+
+
+class MessageRole(StrEnum):
+    """Author of a chat message (frozen contract)."""
+
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class MessageView(BaseModel):
+    """One chat message inside a conversation."""
+
+    id: str
+    role: MessageRole
+    content: str
+    created_at: datetime
+
+
+class ConversationView(BaseModel):
+    """A conversation as returned in lists (id, title, timestamps)."""
+
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ConversationListResponse(BaseModel):
+    """Result of ``GET /api/conversations`` (newest activity first)."""
+
+    conversations: list[ConversationView]
+
+
+class ConversationDetail(BaseModel):
+    """Conversation with its full message history (asc by created_at)."""
+
+    id: str
+    title: str
+    created_at: datetime
+    updated_at: datetime
+    messages: list[MessageView]
+
+
+class ChatRequest(BaseModel):
+    """Request body of ``POST /api/chat`` (SSE response).
+
+    ``conversation_id`` ``null``/absent starts a new conversation; a known
+    id resumes it. ``message`` must be non-empty after trimming.
+    """
+
+    conversation_id: str | None = None
+    message: str
+
+    @field_validator("conversation_id")
+    @classmethod
+    def conversation_id_normalized(cls, value: str | None) -> str | None:
+        """Treat a blank id as ``None`` (new conversation)."""
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("message")
+    @classmethod
+    def message_not_empty(cls, value: str) -> str:
+        """The message must be a non-empty string after trimming."""
+        trimmed = value.strip()
+        if not trimmed:
+            raise ValueError("message must be a non-empty string")
+        return trimmed

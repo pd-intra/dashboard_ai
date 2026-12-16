@@ -21,8 +21,13 @@ document (``error``), replaced by the outcome of the next attempt.
 Resume path: ``spawn_restructure`` / ``restructure_document`` re-run
 structuring only for ``extracted_text_only`` documents (the stored text is
 kept, no re-parse); without text it falls back to the full pipeline.
-Indexing (M3) hooks in after the ``ready`` transition without changing
-this flow.
+
+Indexing (M3, spec 03 §RAG) hooks in after both terminal transitions:
+``ready`` and ``extracted_text_only`` are indexed for hybrid search once
+the text is final. Indexing never changes the document status — embedding
+failures degrade to keyword-only search (logged). The resume path only
+indexes when the document has no chunks yet (the text is unchanged
+between runs, so re-embedding on every retry would be wasted work).
 """
 
 import asyncio
@@ -33,7 +38,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 from app.db import session_factory
-from app.ingestion import ocr, parsers, storage
+from app.ingestion import indexing, ocr, parsers, storage
 from app.ingestion.structuring import structure_text
 from app.models import Document, Extraction
 from app.schemas import DocumentStatus, ExtractionResult
@@ -89,6 +94,25 @@ async def shutdown_extractor_pool() -> None:
     if _extractor_pool is not None:
         pool, _extractor_pool = _extractor_pool, None
         await asyncio.to_thread(pool.shutdown, wait=True, cancel_futures=True)
+
+
+async def shutdown_background_tasks() -> None:
+    """Cancel in-flight ingestion and re-index tasks during shutdown.
+
+    Fire-and-forget tasks (upload pipeline, structuring retry, re-index
+    endpoint) can still hold database sessions when the app shuts down.
+    Left running, they would strand aiosqlite connections whose event
+    loop is about to close. Cancel and await both task sets BEFORE the
+    engine is disposed; a task blocked in the extraction process pool
+    finishes its current job (the pool shutdown waits anyway).
+    """
+    tasks = set(_background_tasks)
+    _background_tasks.clear()
+    tasks |= indexing.take_reindex_tasks()
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def spawn_document_processing(document_id: str) -> None:
@@ -234,9 +258,13 @@ async def process_document(document_id: str) -> None:
     # text-only fallback with the reason persisted.
     result = await _structure_with_guard(document_id, text)
     if result is None:
+        # Terminal state extracted_text_only: the text is final, index it
+        # for hybrid search (spec 03 §RAG). Full-run semantics: replace.
+        await indexing.index_document(document_id)
         return
 
     await _apply_structured_result(document_id, result)
+    await indexing.index_document(document_id)
     logger.info(
         "Document %s ready (%d chars extracted, structured)", document_id, len(text)
     )
@@ -269,9 +297,15 @@ async def restructure_document(document_id: str) -> None:
 
     result = await _structure_with_guard(document_id, text)
     if result is None:
+        # Still extracted_text_only: index only when not indexed yet (the
+        # text is unchanged since the previous run).
+        await indexing.index_document_if_not_indexed(document_id)
         return
 
     await _apply_structured_result(document_id, result)
+    # Resume path: same rule — the text did not change, so re-embedding on
+    # every retry would be wasted work.
+    await indexing.index_document_if_not_indexed(document_id)
     logger.info(
         "Document %s ready (%d chars, re-structured without re-parse)",
         document_id,

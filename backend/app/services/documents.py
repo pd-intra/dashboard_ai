@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app import schemas
 from app.config import settings
 from app.db import session_factory
-from app.ingestion import storage
+from app.ingestion import indexing, storage
 from app.ingestion.pipeline import spawn_document_processing, spawn_restructure
 from app.models import Document, Extraction
 
@@ -156,6 +156,10 @@ async def delete_document(document_id: str) -> None:
         document = await session.get(Document, document_id)
         if document is None:
             raise HTTPException(status_code=404, detail="document not found")
+        # Purge the search rows in the same transaction: the FTS5 and
+        # vec0 tables carry no foreign keys, so their rows would be
+        # orphaned otherwise (spec 03 §RAG).
+        await indexing.purge_document_chunks(session, document_id)
         await session.delete(document)
         await session.commit()
     storage.purge_upload(document_id)

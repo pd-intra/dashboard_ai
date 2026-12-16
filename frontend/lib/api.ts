@@ -1,5 +1,5 @@
 /**
- * Typed API client for the FastAPI backend (frozen M1/M2 contracts).
+ * Typed API client for the FastAPI backend (frozen M1/M2/M3 contracts).
  *
  * - GET    /api/health              -> 200 {"status": "ok"}
  * - GET    /api/documents           -> 200 {"documents": Document[]}
@@ -9,12 +9,21 @@
  * - POST   /api/documents/{id}/retry -> 200 Document
  * - GET    /api/settings/llm        -> 200 LlmSettings (API key masked)
  * - PUT    /api/settings/llm        -> 200 LlmSettings (422 on validation errors)
+ * - GET    /api/conversations       -> 200 {"conversations": Conversation[]}
+ * - GET    /api/conversations/{id}  -> 200 ConversationDetail (messages asc)
  *
- * All responses are validated with zod (`lib/types.ts`). Non-2xx responses
- * throw an `ApiError` carrying the HTTP status and the backend `detail`
- * message when present.
+ * All responses are validated with zod (`lib/types.ts`, `lib/chatTypes.ts`).
+ * Non-2xx responses throw an `ApiError` carrying the HTTP status and the
+ * backend `detail` message when present. The POST /api/chat SSE stream lives
+ * in `lib/sse.ts` (EventSource cannot POST).
  */
 
+import {
+  conversationDetailSchema,
+  conversationListResponseSchema,
+  type Conversation,
+  type ConversationDetail,
+} from "./chatTypes";
 import {
   documentDetailSchema,
   documentListResponseSchema,
@@ -62,7 +71,12 @@ export function getErrorMessage(error: unknown, fallback: string): string {
 /** FastAPI validation error item: {"loc": [...], "msg": "...", "type": "..."}. */
 const fastApiValidationIssueSchema = z.object({ msg: z.string() });
 
-async function readErrorDetail(res: Response): Promise<string | null> {
+/**
+ * Extracts a human-readable message from a non-2xx FastAPI response body
+ * (`{"detail": ...}`, including 422 validation arrays). Shared with the SSE
+ * client (`lib/sse.ts`); returns null when the body is not the expected JSON.
+ */
+export async function readErrorDetail(res: Response): Promise<string | null> {
   try {
     const data: unknown = await res.json();
     const parsed = errorResponseSchema.safeParse(data);
@@ -200,6 +214,31 @@ export async function updateLlmSettings(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
+}
+
+/**
+ * Lists conversations ordered by updated_at desc (GET /api/conversations).
+ */
+export async function listConversations(): Promise<Conversation[]> {
+  const data = await request(
+    "/api/conversations",
+    conversationListResponseSchema,
+  );
+  return data.conversations;
+}
+
+/**
+ * Fetches one conversation with its messages in chronological order
+ * (GET /api/conversations/{id}). Rejects with an ApiError (status 404 when
+ * the conversation does not exist).
+ */
+export async function fetchConversation(
+  id: string,
+): Promise<ConversationDetail> {
+  return request(
+    `/api/conversations/${encodeURIComponent(id)}`,
+    conversationDetailSchema,
+  );
 }
 
 export type { Document, DocumentDetail };

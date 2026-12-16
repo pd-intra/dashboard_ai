@@ -64,14 +64,24 @@ dashboard_ai/
   - `init_chat_model` is an acceptable option if the registry config maps onto it.
 - The LangGraph graph receives the chat model **on every run** (fetched from the registry,
   never at import time) ⇒ any config change takes effect on the next message.
-- Embeddings go through the registry as well (e.g. Ollama `nomic-embed-text`).
+- Embeddings go through the registry as well: a dedicated **embedding slot** (default
+  Ollama `nomic-embed-text` at `http://localhost:11434` — user decision 2026-12-15:
+  Basalt exposes no embeddings endpoint), persisted alongside the chat config and
+  hot-configurable via the settings API.
 
 ## RAG / document search
 
 - MVP: text chunks (spec 01) + structured data JSON queryable by the agent.
 - Vector store: **`sqlite-vec`** (decided) — everything stays in SQLite.
-- `search_documents` = hybrid search (semantic + keyword), returns chunks with their
-  source (document + position).
+- `search_documents` = hybrid search: semantic (`sqlite-vec` KNN) + keyword (SQLite
+  FTS5, BM25), merged by reciprocal rank fusion; returns chunks with their source
+  (document + position) plus keyword matches from structured extractions
+  (entities/metrics/tables/facts).
+- Indexing runs at the end of the pipeline for **both** `ready` and
+  `extracted_text_only` documents (text stays queryable), plus a startup backfill for
+  documents ingested before this step existed; embedding failures never block ingestion
+  (keyword search keeps working). Re-chunking + re-embedding is available via
+  `POST /api/documents/reindex` (e.g. after an embedding-config change).
 
 ## API (MVP surface)
 
@@ -81,10 +91,12 @@ dashboard_ai/
 | `/api/documents/{id}` | GET / DELETE | Detail (text, extraction) / delete |
 | `/api/documents/{id}/retry` | POST | Re-run processing: from `error` (full re-run) or `extracted_text_only` (structuring only, text kept) |
 | `/api/chat` | POST (SSE) | Send a message, stream the agent reply |
-| `/api/conversations` | GET | List / reload conversations |
+| `/api/conversations` | GET | List conversations (id, title, timestamps) |
+| `/api/conversations/{id}` | GET | Conversation + its messages (restore after refresh) |
+| `/api/documents/reindex` | POST | Re-chunk + re-embed all indexable documents (background, 202) |
 | `/api/dashboards` | GET / POST | List / create |
 | `/api/dashboards/{id}` | PUT / DELETE | Rename + widgets / delete |
-| `/api/settings/llm` | GET / PUT | LLM config (keys masked in GET) |
+| `/api/settings/llm` | GET / PUT | LLM config: chat + embedding slots (keys masked in GET) |
 
 ## Security
 

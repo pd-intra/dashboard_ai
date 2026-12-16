@@ -1,0 +1,153 @@
+"use client";
+
+/**
+ * /chat — LangGraph chat page (spec 02): conversation sidebar, streamed
+ * ChatPanel, and a header with a link home, the conversation title, the
+ * current model name (GET /api/settings/llm) and the LLM settings gear
+ * (LLMSettingsModal reused from the home page).
+ *
+ * The selected conversation is persisted in localStorage (useChat), so a
+ * refresh restores it — M3 roadmap criterion.
+ */
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+
+import ChatPanel from "@/components/ChatPanel";
+import ConversationList from "@/components/ConversationList";
+import LLMSettingsModal from "@/components/LLMSettingsModal";
+import { useChat } from "@/hooks/useChat";
+import { fetchLlmSettings } from "@/lib/api";
+
+export default function ChatPage() {
+  const chat = useChat();
+  const [modelName, setModelName] = useState<string | null>(null);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
+
+  // Model name for the header; the header degrades gracefully on failure.
+  useEffect(() => {
+    let active = true;
+    fetchLlmSettings()
+      .then((settings) => {
+        if (active) {
+          setModelName(settings.model);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshModelName = () => {
+    fetchLlmSettings()
+      .then((settings) => setModelName(settings.model))
+      .catch(() => undefined);
+  };
+
+  const handleSettingsSaved = () => {
+    setSettingsModalOpen(false);
+    setSettingsNotice("LLM settings saved.");
+    // Settings are hot-reloaded server-side: show the new model name.
+    refreshModelName();
+  };
+
+  const selectedConversation = chat.conversations.find(
+    (conversation) => conversation.id === chat.selectedId,
+  );
+  const title = chat.conversationMissing
+    ? "Conversation unavailable"
+    : (selectedConversation?.title ??
+      (chat.selectedId === null ? "New chat" : "Chat"));
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <aside className="max-h-40 shrink-0 overflow-y-auto border-b border-neutral-200 md:max-h-none md:w-64 md:border-b-0 md:border-r">
+        <ConversationList
+          conversations={chat.conversations}
+          selectedId={chat.selectedId}
+          loading={chat.conversationsLoading}
+          error={chat.conversationsError}
+          onSelect={chat.selectConversation}
+          onNewChat={() => chat.selectConversation(null)}
+        />
+      </aside>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <header className="flex items-center gap-3 border-b border-neutral-200 px-4 py-3">
+          <Link
+            href="/"
+            className="shrink-0 rounded-md border border-neutral-300 px-2.5 py-1.5 text-sm text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900"
+          >
+            ← Home
+          </Link>
+          <h1 className="truncate text-lg font-semibold" title={title}>
+            {title}
+          </h1>
+          {modelName !== null && (
+            <span className="ml-auto hidden shrink-0 text-xs text-neutral-500 sm:inline">
+              Model:{" "}
+              <span className="font-mono text-neutral-700">{modelName}</span>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsNotice(null);
+              setSettingsModalOpen(true);
+            }}
+            aria-label="LLM settings"
+            title="LLM settings"
+            className={`rounded-md border border-neutral-300 p-2 text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900 ${
+              modelName !== null ? "" : "ml-auto"
+            }`}
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.8}
+              strokeLinecap="round"
+              aria-hidden="true"
+              className="h-5 w-5"
+            >
+              <circle cx="12" cy="12" r="3.4" />
+              <path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.4 5.4l1.9 1.9M16.7 16.7l1.9 1.9M18.6 5.4l-1.9 1.9M7.3 16.7l-1.9 1.9" />
+            </svg>
+          </button>
+        </header>
+
+        {settingsNotice !== null && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="border-b border-neutral-200 px-4 py-2 text-sm text-green-700"
+          >
+            {settingsNotice}
+          </p>
+        )}
+
+        <ChatPanel
+          messages={chat.messages}
+          liveEntries={chat.liveEntries}
+          messagesLoading={chat.messagesLoading}
+          messagesError={chat.messagesError}
+          conversationMissing={chat.conversationMissing}
+          streamError={chat.streamError}
+          isStreaming={chat.isStreaming}
+          onSend={chat.send}
+          onStop={chat.stop}
+          onNewChat={() => chat.selectConversation(null)}
+        />
+      </div>
+
+      {settingsModalOpen && (
+        <LLMSettingsModal
+          onClose={() => setSettingsModalOpen(false)}
+          onSaved={handleSettingsSaved}
+        />
+      )}
+    </div>
+  );
+}

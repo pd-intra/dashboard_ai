@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import DocumentDetailModal from "@/components/DocumentDetailModal";
 import DocumentList from "@/components/DocumentList";
 import LLMSettingsModal from "@/components/LLMSettingsModal";
@@ -85,26 +86,34 @@ export default function Home() {
       <header className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-4">
           <h1 className="text-3xl font-semibold tracking-tight">Dashboard AI</h1>
-          <button
-            type="button"
-            onClick={openSettingsModal}
-            aria-label="LLM settings"
-            title="LLM settings"
-            className="rounded-md border border-neutral-300 p-2 text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.8}
-              strokeLinecap="round"
-              aria-hidden="true"
-              className="h-5 w-5"
+          <div className="flex items-center gap-2">
+            <Link
+              href="/chat"
+              className="rounded-md border border-neutral-300 px-3 py-2 text-sm font-medium text-neutral-700 hover:bg-neutral-100 hover:text-neutral-900"
             >
-              <circle cx="12" cy="12" r="3.4" />
-              <path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.4 5.4l1.9 1.9M16.7 16.7l1.9 1.9M18.6 5.4l-1.9 1.9M7.3 16.7l-1.9 1.9" />
-            </svg>
-          </button>
+              Chat
+            </Link>
+            <button
+              type="button"
+              onClick={openSettingsModal}
+              aria-label="LLM settings"
+              title="LLM settings"
+              className="rounded-md border border-neutral-300 p-2 text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.8}
+                strokeLinecap="round"
+                aria-hidden="true"
+                className="h-5 w-5"
+              >
+                <circle cx="12" cy="12" r="3.4" />
+                <path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.4 5.4l1.9 1.9M16.7 16.7l1.9 1.9M18.6 5.4l-1.9 1.9M7.3 16.7l-1.9 1.9" />
+              </svg>
+            </button>
+          </div>
         </div>
         <section
           aria-label="Backend API status"

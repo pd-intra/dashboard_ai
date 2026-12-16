@@ -88,15 +88,16 @@ class Extraction(Base):
 class LlmSettings(Base):
     """Persisted LLM configuration (spec 03 §LLM abstraction).
 
-    Single-row store: the MVP has one global LLM configuration, kept in the
-    fixed row ``id = "default"`` so the registry can load/save it without a
-    query. Environment variables seed this row on first start; afterwards the
-    stored row wins (the settings API writes here, so changes survive restarts).
+    Two fixed rows: ``id = "default"`` holds the global chat LLM
+    configuration, ``id = "embeddings"`` (M3) the embedding configuration.
+    Environment variables seed the rows on first start; afterwards the
+    stored rows win (the settings API writes here, so changes survive
+    restarts).
     """
 
     __tablename__ = "llm_settings"
 
-    # Fixed primary key for the single global row.
+    # Fixed primary key: "default" (chat LLM) or "embeddings" (M3).
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default="default")
     # One of: ollama | openai | anthropic (see schemas.LlmProvider).
     provider: Mapped[str] = mapped_column(String(16))
@@ -107,3 +108,64 @@ class LlmSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow
     )
+
+
+class Chunk(Base):
+    """One text chunk of a document, indexed for RAG search (spec 03 §RAG).
+
+    ``id`` is an integer surrogate key shared as the rowid with the FTS5
+    and vec0 search tables (see ``app/ingestion/indexing.py``), so keyword
+    and vector rows stay aligned with their chunk row. Deletion cascades
+    with the parent document.
+    """
+
+    __tablename__ = "chunks"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    document_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        index=True,
+    )
+    ordinal: Mapped[int] = mapped_column()
+    text: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Conversation(Base):
+    """A chat conversation (spec 02): ordered message history per thread.
+
+    ``id`` doubles as the LangGraph checkpointer ``thread_id``, so the
+    agent resumes the same conversation state across runs and restarts.
+    """
+
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    # First user message, truncated (spec 02: ~80 chars).
+    title: Mapped[str] = mapped_column(String(256), default="")
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, onupdate=utcnow
+    )
+
+
+class Message(Base):
+    """One chat message (user or assistant) inside a conversation."""
+
+    __tablename__ = "messages"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        index=True,
+    )
+    # One of the MessageRole values from app/schemas.py.
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)

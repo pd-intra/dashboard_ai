@@ -48,6 +48,16 @@ class Settings(BaseSettings):
     # (e.g. Anthropic).
     llm_api_key: str | None = None
 
+    # Embeddings defaults (spec 03 §LLM abstraction, M3). Second persisted
+    # configuration row (``LlmSettings`` id="embeddings"), seeded from the
+    # environment on first start like the chat LLM. Default: local Ollama
+    # with nomic-embed-text (768 dimensions); semantic search degrades to
+    # keyword-only when embeddings are unavailable.
+    embeddings_provider: Literal["ollama", "openai", "anthropic"] = "ollama"
+    embeddings_model: str = "nomic-embed-text"
+    embeddings_base_url: str = "http://localhost:11434"
+    embeddings_api_key: str | None = None
+
     @field_validator("cors_origins", mode="before")
     @classmethod
     def parse_cors_origins(cls, value: object) -> object:
@@ -73,6 +83,11 @@ class Settings(BaseSettings):
     def extracted_dir(self) -> Path:
         """Directory for derived extraction artifacts (populated from M2 on)."""
         return self.data_dir / "extracted"
+
+    @property
+    def checkpoints_db_path(self) -> Path:
+        """SQLite file holding the LangGraph checkpointer (conversation resume)."""
+        return self.data_dir / "checkpoints.db"
 
     @property
     def max_file_size_bytes(self) -> int:

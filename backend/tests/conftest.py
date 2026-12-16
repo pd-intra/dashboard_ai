@@ -14,6 +14,7 @@ Real-OCR and real-LLM end-to-end coverage lives in the developer's live
 validation, not in pytest.
 """
 
+import asyncio
 import json
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -22,12 +23,16 @@ from typing import Any
 
 import app.db as app_db
 import pytest
+from app.agent import graph as agent_graph
 from app.config import settings
 from app.ingestion import ocr, pipeline, structuring
 from app.main import app
 from app.services import documents as document_service
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 # Text returned by the stubbed OCR engine (``ocr.ocr_image``).
@@ -108,6 +113,11 @@ def isolated_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
     engine: AsyncEngine = create_async_engine(
         f"sqlite+aiosqlite:///{data_dir / 'app.db'}"
     )
+    # Attach the production connect listener to the test engine as well:
+    # FTS5, the sqlite-vec extension and the foreign-key pragma then behave
+    # exactly like production, so the search/indexing tests exercise the
+    # real virtual tables (nothing is stubbed).
+    event.listen(engine.sync_engine, "connect", app_db._configure_sqlite_connection)
     session_factory = async_sessionmaker(engine, expire_on_commit=False)
     # Patch every binding: the module attributes plus the names already
     # imported into the service and pipeline modules.
@@ -177,3 +187,129 @@ def client(isolated_app: Path) -> Iterator[TestClient]:
     """
     with TestClient(app) as test_client:
         yield test_client
+
+
+class ScriptedChatModel(BaseChatModel):
+    """Deterministic chat model driven by a fixed script of turns.
+
+    Each turn is a list of items consumed in order by ``_astream``:
+
+    - ``("text", str)``: yields one text delta chunk;
+    - ``("tool", name, args)``: yields one chunk carrying a tool call
+      (``args`` is a dict, serialized as the tool-call args JSON);
+    - ``("sleep", seconds)``: pauses the stream (exercises keep-alive);
+    - ``("boom", str)``: raises ``RuntimeError(message)`` mid-stream
+      (exercises the SSE ``error`` event).
+
+    The last script entry repeats for further calls, so a multi-round
+    agent loop (tool call -> answer) terminates only via its own script.
+    Every received message list is recorded in ``recorded``; the tool
+    names passed to ``bind_tools`` are recorded in ``bound_tools``.
+    """
+
+    script: list[list[tuple[Any, ...]]] = []
+    call_index: int = 0
+    recorded: list[list[BaseMessage]] = []
+    bound_tools: list[str] = []
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted-chat-model"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        # The agent node binds the tool set on every run; the default
+        # BaseChatModel implementation raises, so record and pass through.
+        self.bound_tools = [getattr(t, "name", str(t)) for t in tools]
+        return self
+
+    def _turn(self) -> list[tuple[Any, ...]]:
+        return self.script[min(self.call_index, len(self.script) - 1)]
+
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        raise NotImplementedError("scripted fake only implements the async API")
+
+    async def _agenerate(self, messages: list[BaseMessage], **kwargs: Any) -> Any:
+        # The agent node calls ``ainvoke``; LangChain routes it here. The
+        # whole turn is aggregated into a single message (text joined,
+        # tool items as tool calls).
+        self.recorded.append(list(messages))
+        turn = self._turn()
+        self.call_index += 1
+        content = "".join(item[1] for item in turn if item[0] == "text")
+        tool_calls = [
+            {
+                "name": item[1],
+                "args": item[2],
+                "id": f"call-{self.call_index}",
+                "type": "tool_call",
+            }
+            for item in turn
+            if item[0] == "tool"
+        ]
+        return ChatResult(
+            generations=[
+                ChatGeneration(
+                    message=AIMessage(content=content, tool_calls=tool_calls)
+                )
+            ]
+        )
+
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Any:
+        self.recorded.append(list(messages))
+        turn = self._turn()
+        self.call_index += 1
+        for item in turn:
+            kind = item[0]
+            if kind == "text":
+                yield ChatGenerationChunk(message=AIMessageChunk(content=item[1]))
+            elif kind == "tool":
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content="",
+                        tool_call_chunks=[
+                            {
+                                "name": item[1],
+                                "args": json.dumps(item[2]),
+                                "id": f"call-{self.call_index}",
+                                "index": 0,
+                            }
+                        ],
+                    )
+                )
+            elif kind == "sleep":
+                await asyncio.sleep(item[1])
+            elif kind == "boom":
+                raise RuntimeError(item[1])
+
+
+@pytest.fixture()
+def scripted_chat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[list[list[tuple[Any, ...]]]], ScriptedChatModel]:
+    """Install a :class:`ScriptedChatModel` as the agent's model factory.
+
+    The graph fetches the model from ``build_chat_model`` on every run
+    (hot reload); patching that seam means the real LangGraph agent graph
+    runs against the deterministic script. No real LLM is ever contacted.
+
+    Returns the installer: ``model = scripted_chat([[("text", "hi")]])``.
+    """
+
+    def install(script: list[list[tuple[Any, ...]]]) -> ScriptedChatModel:
+        model = ScriptedChatModel(script=script)
+        monkeypatch.setattr(agent_graph, "build_chat_model", lambda config: model)
+        return model
+
+    return install

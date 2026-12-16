@@ -76,6 +76,15 @@ async function openSettingsModal(): Promise<void> {
   await screen.findByLabelText("Model");
 }
 
+describe("Home — chat entry point", () => {
+  it("links to the /chat page", () => {
+    render(<Home />);
+
+    const chatLink = screen.getByRole("link", { name: "Chat" });
+    expect(chatLink).toHaveAttribute("href", "/chat");
+  });
+});
+
 describe("Home — LLM settings entry point", () => {
   it("exposes a settings gear button labelled 'LLM settings'", () => {
     render(<Home />);

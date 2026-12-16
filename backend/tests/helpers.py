@@ -7,20 +7,63 @@ deadline instead of fixed sleeps.
 """
 
 import io
+import json
+import random
 import sqlite3
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 import docx
 import pymupdf
+from app.ingestion.indexing import EMBEDDING_DIMENSIONS
 from fastapi.testclient import TestClient
+from langchain_core.embeddings import Embeddings
 from PIL import Image
 
 # Upper bound for pipeline state polling (real work in tests is sub-second).
 POLL_TIMEOUT_S = 10.0
 POLL_INTERVAL_S = 0.02
+
+
+class FakeEmbeddings(Embeddings):
+    """Deterministic text -> vector fake: same text, same vector, always.
+
+    No network, no model: each vector is built from a per-text seeded RNG,
+    so identical texts collide (semantic search can surface them together)
+    while different texts are orthogonal-ish. Enough to exercise the
+    hybrid-search merge without any real embedding provider.
+    """
+
+    def __init__(self, seed: int = 7) -> None:
+        self._seed = seed
+
+    def _vector(self, text: str) -> list[float]:
+        rng = random.Random(f"{self._seed}:{text}")
+        return [rng.random() for _ in range(EMBEDDING_DIMENSIONS)]
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._vector(text) for text in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._vector(text)
+
+
+def fake_query_embedder(seed: int = 7) -> Callable[[str], Any]:
+    """Async replacement for ``app.agent.tools.embed_query``.
+
+    ``app.agent.tools`` imports ``embed_query`` as a module-level name and
+    awaits it; this returns an async function with the same deterministic
+    vectors as :func:`fake_embeddings` (patch the module attribute with
+    ``monkeypatch.setattr(agent_tools, "embed_query", ...)``).
+    """
+    fake = FakeEmbeddings(seed=seed)
+
+    async def embed(text: str) -> list[float]:
+        return fake.embed_query(text)
+
+    return embed
 
 
 def make_text_pdf(text: str) -> bytes:
@@ -84,6 +127,41 @@ def upload_files(
     return client.post("/api/documents", files=multipart)
 
 
+def parse_sse_frames(body: str) -> list[tuple[str, dict[str, Any]]]:
+    """Parse an SSE body into ``(event_name, data_dict)`` pairs.
+
+    Understands the exact wire format of ``app.api.chat`` (named event +
+    one JSON ``data:`` line per frame, blank line between frames). The
+    stream ends with a sentinel ``None`` frame, which is returned as an
+    entry with ``event == None`` and ``data == {}`` so tests can assert
+    the stream terminated properly.
+    """
+    frames: list[tuple[str, dict[str, Any]]] = []
+    event_name: str | None = None
+    data_line: str | None = None
+    for line in body.split("\n"):
+        if line.startswith("event: "):
+            event_name = line[len("event: ") :]
+        elif line.startswith("data: "):
+            data_line = line[len("data: ") :]
+        elif line == "" and event_name is not None:
+            frames.append((event_name, json.loads(data_line or "{}")))
+            event_name = None
+            data_line = None
+    if event_name is not None:
+        frames.append((event_name, json.loads(data_line or "{}")))
+    return frames
+
+
+def fake_embeddings(seed: int = 7) -> FakeEmbeddings:
+    """A deterministic in-test embeddings model (spec 03: no real network).
+
+    Vectors are derived from the text via ``random.Random(seed)`` only, so
+    every test gets stable, distinct-per-text vectors without any HTTP call.
+    """
+    return FakeEmbeddings(seed=seed)
+
+
 def fetch_document(db_path: Path, document_id: str) -> dict[str, Any] | None:
     """Read one document row from the SQLite file, or ``None`` if absent."""
     connection = sqlite3.connect(db_path)
@@ -123,13 +201,19 @@ def wait_for_status(
         time.sleep(POLL_INTERVAL_S)
 
 
-def fetch_llm_settings_row(db_path: Path) -> dict[str, Any] | None:
-    """Read the single ``llm_settings`` row from the SQLite file, or ``None``."""
+def fetch_llm_settings_row(
+    db_path: Path, row_id: str = "default"
+) -> dict[str, Any] | None:
+    """Read one ``llm_settings`` row by primary key, or ``None``.
+
+    ``row_id`` defaults to the chat configuration row (``"default"``);
+    the embeddings configuration lives under ``"embeddings"`` (M3).
+    """
     connection = sqlite3.connect(db_path)
     try:
         connection.row_factory = sqlite3.Row
         row = connection.execute(
-            "SELECT * FROM llm_settings WHERE id = 'default'"
+            "SELECT * FROM llm_settings WHERE id = ?", (row_id,)
         ).fetchone()
         return dict(row) if row is not None else None
     finally:
