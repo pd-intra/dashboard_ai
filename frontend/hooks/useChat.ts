@@ -30,6 +30,7 @@ import type {
   ChatToolName,
   ChatToolResult,
   Conversation,
+  DashboardEvent,
 } from "@/lib/chatTypes";
 import { streamChat } from "@/lib/sse";
 
@@ -90,7 +91,15 @@ function writeStoredConversationId(id: string | null): void {
   }
 }
 
-export function useChat(): UseChatResult {
+export interface UseChatOptions {
+  /**
+   * Forwarded to the stream callbacks: invoked for every validated `dashboard`
+   * SSE event (M4). The caller (page) merges it into the dashboards state.
+   */
+  onDashboard?: (event: DashboardEvent) => void;
+}
+
+export function useChat(options?: UseChatOptions): UseChatResult {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationsLoading, setConversationsLoading] = useState(true);
   const [conversationsError, setConversationsError] = useState<string | null>(
@@ -118,6 +127,11 @@ export function useChat(): UseChatResult {
   /** Guards against stale history/reload responses (later call wins). */
   const historySeqRef = useRef(0);
   const mountedRef = useRef(false);
+  /** Latest onDashboard callback (kept out of the send dependency chain). */
+  const onDashboardRef = useRef(options?.onDashboard);
+  useEffect(() => {
+    onDashboardRef.current = options?.onDashboard;
+  }, [options?.onDashboard]);
 
   const refreshConversations = useCallback(async () => {
     try {
@@ -303,6 +317,9 @@ export function useChat(): UseChatResult {
                   }
                   return [...prev.slice(0, -1), { ...last, result }];
                 });
+              },
+              onDashboard: (event) => {
+                onDashboardRef.current?.(event);
               },
               onError: ({ message }) => {
                 fatal = true;

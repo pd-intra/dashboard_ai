@@ -169,3 +169,63 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(16))
     content: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class Dashboard(Base):
+    """A dashboard built by the agent (spec 02 §Widget contract, spec 03).
+
+    An ordered widget list rendered side by side with the chat; the
+    widgets are persisted here (simple stacked grid, no drag & drop in
+    the MVP) so a dashboard survives refreshes and restarts.
+    """
+
+    __tablename__ = "dashboards"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, onupdate=utcnow
+    )
+
+    widgets: Mapped[list["Widget"]] = relationship(
+        back_populates="dashboard",
+        cascade="all, delete-orphan",
+        order_by="Widget.position",
+        lazy="selectin",
+    )
+
+
+class Widget(Base):
+    """One chart/table card of a dashboard (spec 02 §Widget contract).
+
+    ``type`` holds one of the ``schemas.WidgetType`` values; ``data`` is
+    the list of flat row objects and ``config`` the optional rendering
+    hints (``xKey``/``yKey``, ``color``, ...), both validated on write
+    against the frozen contract in ``app/schemas.py``.
+    """
+
+    __tablename__ = "widgets"
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    dashboard_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("dashboards.id", ondelete="CASCADE"),
+        index=True,
+    )
+    # Display order inside the dashboard (0-based, contiguous).
+    position: Mapped[int] = mapped_column()
+    # One of the WidgetType values from app/schemas.py.
+    type: Mapped[str] = mapped_column(String(16))
+    title: Mapped[str] = mapped_column(String(200))
+    # List of flat row objects: [{key: scalar, ...}, ...].
+    data: Mapped[list[dict[str, Any]]] = mapped_column(JSON)
+    # Optional rendering hints (nullable dict).
+    config: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    dashboard: Mapped[Dashboard] = relationship(back_populates="widgets")

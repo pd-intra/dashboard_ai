@@ -1,5 +1,5 @@
 /**
- * Zod schemas for the M3 chat contracts (lib/chatTypes.ts): every payload
+ * Zod schemas for the M3/M4 chat contracts (lib/chatTypes.ts): every payload
  * crossing the wire (REST rows, SSE event data, the POST /api/chat request
  * body) must be accepted when it matches the frozen contract and rejected
  * when it deviates. Tests assert the contract, not backend internals.
@@ -21,6 +21,8 @@ import {
   conversationDetailSchema,
   conversationListResponseSchema,
   conversationSchema,
+  dashboardActionSchema,
+  dashboardEventSchema,
 } from "@/lib/chatTypes";
 
 describe("conversationSchema (GET /api/conversations rows)", () => {
@@ -220,6 +222,118 @@ describe("chatToolNameSchema (spec 02 §Tools)", () => {
       expect(chatToolNameSchema.safeParse(name).success).toBe(false);
     },
   );
+
+  it.each(["create_dashboard", "update_dashboard", "remove_widget"] as const)(
+    "accepts the M4 tool %s",
+    (name) => {
+      expect(chatToolNameSchema.safeParse(name).success).toBe(true);
+    },
+  );
+
+  it("accepts exactly the five frozen tool names and nothing else", () => {
+    const frozen = [
+      "search_documents",
+      "list_documents",
+      "create_dashboard",
+      "update_dashboard",
+      "remove_widget",
+    ];
+    for (const name of frozen) {
+      expect(chatToolNameSchema.safeParse(name).success).toBe(true);
+    }
+    // A dashboard-adjacent name outside the whitelist must be rejected.
+    expect(chatToolNameSchema.safeParse("delete_dashboard").success).toBe(
+      false,
+    );
+  });
+});
+
+describe("dashboardActionSchema (M4 dashboard events)", () => {
+  it.each(["created", "updated", "widget_removed"] as const)(
+    "accepts the frozen action %s",
+    (action) => {
+      expect(dashboardActionSchema.safeParse(action).success).toBe(true);
+    },
+  );
+
+  it.each(["deleted", "renamed", "CREATED", ""])(
+    "rejects the non-contract action %s",
+    (action) => {
+      expect(dashboardActionSchema.safeParse(action).success).toBe(false);
+    },
+  );
+});
+
+describe("dashboardEventSchema (SSE `dashboard` event)", () => {
+  /** Frozen DashboardView row (widgets carry ids — persisted shape). */
+  const DASHBOARD = {
+    id: "dash-1",
+    title: "Sales dashboard",
+    widgets: [
+      {
+        id: "widget-1",
+        type: "bar",
+        title: "Sales per month",
+        data: [{ label: "Jan", value: 120 }],
+        config: null,
+      },
+    ],
+    created_at: "2026-01-15T12:30:00.000Z",
+    updated_at: "2026-01-16T09:00:00.000Z",
+  };
+
+  it("accepts an action + dashboard payload", () => {
+    const result = dashboardEventSchema.safeParse({
+      action: "created",
+      dashboard: DASHBOARD,
+    });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data).toEqual({
+      action: "created",
+      dashboard: DASHBOARD,
+    });
+  });
+
+  it("strips the extra type key echoed by the backend wire format", () => {
+    const result = dashboardEventSchema.safeParse({
+      type: "dashboard",
+      action: "updated",
+      dashboard: DASHBOARD,
+    });
+    expect(result.success).toBe(true);
+    expect(result.success && result.data).not.toHaveProperty("type");
+  });
+
+  it("rejects an unknown action", () => {
+    expect(
+      dashboardEventSchema.safeParse({
+        action: "deleted",
+        dashboard: DASHBOARD,
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a payload without a dashboard", () => {
+    expect(
+      dashboardEventSchema.safeParse({ action: "created" }).success,
+    ).toBe(false);
+  });
+
+  it("rejects a dashboard whose widgets are input specs (no id)", () => {
+    expect(
+      dashboardEventSchema.safeParse({
+        action: "created",
+        dashboard: {
+          ...DASHBOARD,
+          widgets: [{ type: "kpi", title: "No id", data: [{ value: 1 }] }],
+        },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("rejects an empty event payload", () => {
+    expect(dashboardEventSchema.safeParse({}).success).toBe(false);
+  });
 });
 
 describe("chatToolCallEventSchema", () => {

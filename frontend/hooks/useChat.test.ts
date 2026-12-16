@@ -28,6 +28,7 @@ import type {
   Conversation,
   ConversationDetail,
 } from "@/lib/chatTypes";
+import type { Dashboard } from "@/lib/widgets";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -722,5 +723,109 @@ describe("useChat — abort semantics", () => {
     unmount();
 
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe("useChat — dashboard event forwarding (M4)", () => {
+  /** Frozen dashboard row for the SSE `dashboard` event (spec 02 §M4). */
+  function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
+    return {
+      id: "dash-1",
+      title: "Sales dashboard",
+      widgets: [
+        {
+          id: "widget-1",
+          type: "bar",
+          title: "Sales per month",
+          data: [{ label: "Jan", value: 120 }],
+          config: null,
+        },
+      ],
+      created_at: CREATED_AT,
+      updated_at: CREATED_AT,
+      ...overrides,
+    };
+  }
+
+  it("forwards every validated dashboard event to the onDashboard option", async () => {
+    const event1 = {
+      action: "created" as const,
+      dashboard: makeDashboard({ id: "dash-1" }),
+    };
+    const event2 = {
+      action: "widget_removed" as const,
+      dashboard: makeDashboard({ id: "dash-1", widgets: [] }),
+    };
+    const onDashboard = vi.fn();
+    stubStream((callbacks) => {
+      callbacks.onMeta({ conversation_id: "conv-1" });
+      callbacks.onDashboard(event1);
+      callbacks.onDashboard(event2);
+      callbacks.onDone();
+    });
+
+    const { result } = renderHook(() => useChat({ onDashboard }));
+    await tick();
+
+    act(() => {
+      result.current.send("Create a dashboard");
+    });
+    await tick();
+
+    expect(onDashboard).toHaveBeenCalledTimes(2);
+    expect(onDashboard).toHaveBeenNthCalledWith(1, event1);
+    expect(onDashboard).toHaveBeenNthCalledWith(2, event2);
+    // The dashboard events do not disturb the stream lifecycle.
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.streamError).toBeNull();
+  });
+
+  it("keeps the stream healthy when no onDashboard option is provided", async () => {
+    stubStream((callbacks) => {
+      callbacks.onMeta({ conversation_id: "conv-1" });
+      callbacks.onDashboard({
+        action: "updated",
+        dashboard: makeDashboard(),
+      });
+      callbacks.onDone();
+    });
+
+    const { result } = renderHook(() => useChat());
+    await tick();
+
+    act(() => {
+      result.current.send("Hello");
+    });
+    await tick();
+
+    expect(result.current.isStreaming).toBe(false);
+    expect(result.current.streamError).toBeNull();
+  });
+
+  it("uses the latest onDashboard callback across re-renders", async () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    stubStream((callbacks) => {
+      callbacks.onMeta({ conversation_id: "conv-1" });
+      callbacks.onDashboard({
+        action: "created",
+        dashboard: makeDashboard(),
+      });
+      callbacks.onDone();
+    });
+
+    const view = renderHook(({ onDashboard }) => useChat({ onDashboard }), {
+      initialProps: { onDashboard: first },
+    });
+    await tick();
+    view.rerender({ onDashboard: second });
+
+    act(() => {
+      view.result.current.send("Hello");
+    });
+    await tick();
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });

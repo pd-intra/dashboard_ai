@@ -7,9 +7,14 @@ Named events (JSON payloads, frozen wire contract):
 - ``delta`` ``{"content"}`` — streamed model text; only the ``agent``
   node's output is relayed, so tool results never leak as assistant text;
 - ``tool_call`` ``{"type", "name"}`` — the agent started a tool
-  (``search_documents`` / ``list_documents``);
+  (``list_documents`` / ``search_documents`` / ``create_dashboard`` /
+  ``update_dashboard`` / ``remove_widget``);
 - ``tool_result`` ``{"type", "name", "ok", "summary"}`` — the tool
   finished; ``type`` duplicates the SSE event name in both tool payloads;
+- ``dashboard`` ``{"type", "action", "dashboard"}`` — a dashboard tool
+  changed the dashboard (M4): ``action`` is ``created`` | ``updated`` |
+  ``widget_removed`` and ``dashboard`` is the full frozen
+  ``DashboardView`` payload (spec 02 §Widget contract);
 - ``error`` ``{"message"}`` — the run failed; the stream ends after it;
 - ``done`` ``{}`` — the run completed successfully.
 
@@ -134,7 +139,7 @@ async def _run_agent(
                             queue.put_nowait(_format_event("delta", {"content": text}))
                 elif isinstance(payload, dict) and "type" in payload:
                     # Custom events emitted by the tools (tool_call /
-                    # tool_result); anything else is ignored.
+                    # tool_result / dashboard); anything else is ignored.
                     queue.put_nowait(_format_event(str(payload["type"]), payload))
             full_content = "".join(content_parts).strip()
             if full_content:

@@ -1,14 +1,16 @@
 /**
- * Zod schemas and inferred types for the M3 chat contracts
+ * Zod schemas and inferred types for the M3/M4 chat contracts
  * (docs/specs/02-chat-dashboards.md, docs/specs/03-architecture.md §API).
  *
  * - REST: GET /api/conversations, GET /api/conversations/{id}
  * - SSE:  POST /api/chat events (meta / delta / tool_call / tool_result /
- *         error / done). Every event payload is validated in `lib/sse.ts`
- *         before it reaches the UI.
+ *         dashboard / error / done). Every event payload is validated in
+ *         `lib/sse.ts` before it reaches the UI.
  */
 
 import { z } from "zod";
+
+import { dashboardSchema } from "@/lib/widgets";
 
 /** One row of GET /api/conversations (ordered by updated_at desc). */
 export const conversationSchema = z.object({
@@ -66,10 +68,13 @@ export const chatDeltaEventSchema = z.object({
 
 export type ChatDeltaEvent = z.infer<typeof chatDeltaEventSchema>;
 
-/** Tools exposed to the agent in M3 (spec 02 §Tools). */
+/** Tools exposed to the agent (spec 02 §Tools, frozen M3 + M4 enum). */
 export const chatToolNameSchema = z.enum([
   "search_documents",
   "list_documents",
+  "create_dashboard",
+  "update_dashboard",
+  "remove_widget",
 ]);
 
 export type ChatToolName = z.infer<typeof chatToolNameSchema>;
@@ -89,6 +94,27 @@ export const chatToolResultEventSchema = z.object({
 });
 
 export type ChatToolResult = z.infer<typeof chatToolResultEventSchema>;
+
+/** Actions carried by the `dashboard` SSE event (spec 02 §Tools, M4). */
+export const dashboardActionSchema = z.enum([
+  "created",
+  "updated",
+  "widget_removed",
+]);
+
+export type DashboardAction = z.infer<typeof dashboardActionSchema>;
+
+/**
+ * `dashboard` — a dashboard tool changed a dashboard (M4): the full frozen
+ * DashboardView payload. Validated here so `lib/sse.ts` stays dashboard-
+ * agnostic beyond the event dispatch.
+ */
+export const dashboardEventSchema = z.object({
+  action: dashboardActionSchema,
+  dashboard: dashboardSchema,
+});
+
+export type DashboardEvent = z.infer<typeof dashboardEventSchema>;
 
 /** `error` — fatal stream error (the agent could not answer). */
 export const chatErrorEventSchema = z.object({

@@ -2,9 +2,15 @@
 
 /**
  * /chat — LangGraph chat page (spec 02): conversation sidebar, streamed
- * ChatPanel, and a header with a link home, the conversation title, the
- * current model name (GET /api/settings/llm) and the LLM settings gear
- * (LLMSettingsModal reused from the home page).
+ * ChatPanel, the dashboards column (DashboardGrid, spec 02 §M4) and a
+ * header with a link home, the conversation title, the current model name
+ * (GET /api/settings/llm) and the LLM settings gear (LLMSettingsModal
+ * reused from the home page).
+ *
+ * Chat and dashboards sit side by side on large screens (chat first,
+ * ~60/40) and stack on smaller ones; the dashboards column scrolls
+ * internally. The SSE `dashboard` events of the chat stream are merged
+ * into the dashboards state (useDashboards.applyDashboardEvent).
  *
  * The selected conversation is persisted in localStorage (useChat), so a
  * refresh restores it — M3 roadmap criterion.
@@ -15,12 +21,15 @@ import Link from "next/link";
 
 import ChatPanel from "@/components/ChatPanel";
 import ConversationList from "@/components/ConversationList";
+import DashboardGrid from "@/components/DashboardGrid";
 import LLMSettingsModal from "@/components/LLMSettingsModal";
 import { useChat } from "@/hooks/useChat";
+import { useDashboards } from "@/hooks/useDashboards";
 import { fetchLlmSettings } from "@/lib/api";
 
 export default function ChatPage() {
-  const chat = useChat();
+  const dashboards = useDashboards();
+  const chat = useChat({ onDashboard: dashboards.applyDashboardEvent });
   const [modelName, setModelName] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -128,18 +137,38 @@ export default function ChatPage() {
           </p>
         )}
 
-        <ChatPanel
-          messages={chat.messages}
-          liveEntries={chat.liveEntries}
-          messagesLoading={chat.messagesLoading}
-          messagesError={chat.messagesError}
-          conversationMissing={chat.conversationMissing}
-          streamError={chat.streamError}
-          isStreaming={chat.isStreaming}
-          onSend={chat.send}
-          onStop={chat.stop}
-          onNewChat={() => chat.selectConversation(null)}
-        />
+        {/* Chat + dashboards: side by side on lg (chat first, ~60/40),
+            stacked below on smaller screens (the page scrolls). */}
+        <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-none lg:basis-3/5">
+            <ChatPanel
+              messages={chat.messages}
+              liveEntries={chat.liveEntries}
+              messagesLoading={chat.messagesLoading}
+              messagesError={chat.messagesError}
+              conversationMissing={chat.conversationMissing}
+              streamError={chat.streamError}
+              isStreaming={chat.isStreaming}
+              onSend={chat.send}
+              onStop={chat.stop}
+              onNewChat={() => chat.selectConversation(null)}
+            />
+          </div>
+
+          <div className="min-h-0 min-w-0 shrink-0 overflow-y-auto border-t border-neutral-200 lg:basis-2/5 lg:border-l lg:border-t-0">
+            <div className="p-4">
+              <DashboardGrid
+                dashboards={dashboards.dashboards}
+                loading={dashboards.loading}
+                error={dashboards.error}
+                selected={dashboards.selected}
+                onSelect={dashboards.select}
+                onRename={dashboards.rename}
+                onDelete={dashboards.remove}
+              />
+            </div>
+          </div>
+        </div>
       </div>
 
       {settingsModalOpen && (

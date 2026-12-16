@@ -1,5 +1,5 @@
 /**
- * POST-based SSE client for POST /api/chat (frozen M3 contract,
+ * POST-based SSE client for POST /api/chat (frozen M3/M4 contract,
  * docs/specs/02-chat-dashboards.md §Streaming).
  *
  * EventSource cannot POST, so the stream is read from `fetch` +
@@ -26,11 +26,13 @@ import {
   chatMetaEventSchema,
   chatToolCallEventSchema,
   chatToolResultEventSchema,
+  dashboardEventSchema,
   type ChatDeltaEvent,
   type ChatErrorEvent,
   type ChatMetaEvent,
   type ChatToolCallEvent,
   type ChatToolResult,
+  type DashboardEvent,
 } from "./chatTypes";
 import { API_BASE, ApiError, readErrorDetail } from "./api";
 
@@ -44,6 +46,8 @@ export interface ChatStreamCallbacks {
   onToolCall: (event: ChatToolCallEvent) => void;
   /** `tool_result` — outcome of a tool invocation. */
   onToolResult: (event: ChatToolResult) => void;
+  /** `dashboard` — a dashboard tool changed a dashboard (M4). */
+  onDashboard: (event: DashboardEvent) => void;
   /** `error` — fatal stream error (the agent could not answer). */
   onError: (event: ChatErrorEvent) => void;
   /** `done` — terminal event: the stream completed successfully. */
@@ -206,6 +210,9 @@ function dispatchFrame(
       return "continue";
     case "tool_result":
       callbacks.onToolResult(validateFrame(frame, chatToolResultEventSchema));
+      return "continue";
+    case "dashboard":
+      callbacks.onDashboard(validateFrame(frame, dashboardEventSchema));
       return "continue";
     case "error":
       // Fatal event: delivered to the caller, the stream ends here.

@@ -1,21 +1,30 @@
-"""Read-only agent tools (spec 02 §Agent, spec 03 §RAG).
+"""Agent tools (spec 02 §Tools, spec 03 §RAG).
 
-Two tools the LangGraph agent can call while answering:
+Five tools the LangGraph agent can call while answering:
 
 - ``list_documents``: what is ingested (id, filename, status, created_at);
 - ``search_documents``: hybrid search — FTS5 BM25 keyword leg + sqlite-vec
   semantic leg, merged by reciprocal rank fusion — plus keyword matches
-  from the structured extractions (entities/metrics/tables/facts).
+  from the structured extractions (entities/metrics/tables/facts);
+- ``create_dashboard``: persist a dashboard from validated widget specs
+  (spec 02 §Widget contract);
+- ``update_dashboard``: replace an existing dashboard's widget list;
+- ``remove_widget``: remove one widget and renumber the rest.
 
-Both tools are read-only, run against the application database through
-``app.db.session_factory`` (resolved at call time, never bound at import)
-and never raise: failures come back as structured error payloads so the
-agent can react instead of the run dying.
+The two document tools are read-only; the three dashboard tools write
+through ``app/services/dashboards.py``. All of them run against the
+application database through ``app.db.session_factory`` (resolved at
+call time, never bound at import) and never raise: failures come back
+as structured error payloads so the agent can react instead of the run
+dying. Widget inputs are validated against the frozen contract in
+``app/schemas.py`` (``validate_widget_inputs``); the per-widget reasons
+are returned to the agent so it can correct its call.
 
-While the tool runs inside the graph, it emits ``tool_call`` /
-``tool_result`` events through the LangGraph custom stream writer (relayed
-as SSE events by ``app/api/chat.py``). Outside a graph run the writer is
-unavailable; the emission is then silently skipped.
+While a tool runs inside the graph, it emits ``tool_call`` /
+``tool_result`` events — and, for the dashboard tools, ``dashboard``
+events (the full frozen view) — through the LangGraph custom stream
+writer (relayed as SSE events by ``app/api/chat.py``). Outside a graph
+run the writer is unavailable; the emission is then silently skipped.
 """
 
 import json
@@ -23,12 +32,13 @@ import logging
 import re
 from typing import Any
 
+from fastapi import HTTPException
 from langchain_core.tools import tool
 from langgraph.config import get_stream_writer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from app import db
+from app import db, schemas
 from app.ingestion.indexing import (
     CHUNKS_FTS_TABLE,
     CHUNKS_VEC_TABLE,
@@ -36,6 +46,7 @@ from app.ingestion.indexing import (
 )
 from app.llm.embeddings import embed_query
 from app.models import Chunk, Document, Extraction
+from app.services import dashboards as dashboard_service
 
 logger = logging.getLogger(__name__)
 
@@ -395,5 +406,159 @@ async def search_documents(query: str) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _tool_failure(name: str, summary: str) -> str:
+    """Emit a failed ``tool_result`` event and return the error JSON payload.
+
+    Shared by the dashboard tools: the same ``summary`` travels in the
+    SSE event and in the ``{"error": ...}`` payload the agent reads.
+    """
+    _emit({"type": "tool_result", "name": name, "ok": False, "summary": summary})
+    return json.dumps({"error": summary}, ensure_ascii=False)
+
+
+def _dashboard_payload(dashboard: Any) -> dict[str, Any]:
+    """Frozen ``DashboardView`` as a JSON-serializable dict (SSE + tool result)."""
+    return dashboard_service.to_view(dashboard).model_dump(mode="json")
+
+
+def _emit_dashboard_event(action: str, payload: dict[str, Any]) -> None:
+    """Emit the frozen ``dashboard`` SSE event (spec 02, M4).
+
+    ``action`` is ``created`` | ``updated`` | ``widget_removed``;
+    ``dashboard`` is the full view. Silently skipped outside a graph run.
+    """
+    _emit({"type": "dashboard", "action": action, "dashboard": payload})
+
+
+@tool
+async def create_dashboard(title: str, widgets: list[dict[str, Any]]) -> str:
+    """Create a dashboard with a list of widgets (spec 02 §Widget contract).
+
+    Gather the numbers with ``search_documents`` first — never invent
+    data (the rules of the system prompt apply to widget data too).
+
+    Args:
+        title: dashboard title (non-empty, max 200 characters).
+        widgets: widget objects ``{type, title, data, config?}`` where
+            ``type`` is one of bar|line|pie|area|kpi|table, ``title`` is
+            the widget title, ``data`` is a non-empty array of FLAT
+            objects with scalar values only, and ``config`` optionally
+            carries rendering hints (``xKey``/``yKey``, ``color``,
+            ``unit``, ``columns``, ``valueKey``).
+
+    Returns a JSON object ``{"dashboard": <view>}`` on success, or
+    ``{"error": "<reasons>"}`` (per-widget reasons joined) on failure.
+    """
+    _emit({"type": "tool_call", "name": "create_dashboard"})
+    try:
+        dashboard_title = schemas.validate_dashboard_title(title)
+    except ValueError as exc:
+        return _tool_failure("create_dashboard", str(exc))
+    try:
+        specs = schemas.validate_widget_inputs(widgets)
+    except ValueError as exc:
+        return _tool_failure("create_dashboard", str(exc))
+    try:
+        dashboard = await dashboard_service.create_dashboard(dashboard_title, specs)
+    except Exception:
+        logger.exception("create_dashboard tool failed")
+        return _tool_failure("create_dashboard", "could not create the dashboard")
+    payload = _dashboard_payload(dashboard)
+    _emit(
+        {
+            "type": "tool_result",
+            "name": "create_dashboard",
+            "ok": True,
+            "summary": (
+                f"dashboard '{dashboard_title}' created with {len(specs)} widget(s)"
+            ),
+        }
+    )
+    _emit_dashboard_event("created", payload)
+    return json.dumps({"dashboard": payload}, ensure_ascii=False)
+
+
+@tool
+async def update_dashboard(dashboard_id: str, widgets: list[dict[str, Any]]) -> str:
+    """Replace the whole widget list of an existing dashboard.
+
+    Args:
+        dashboard_id: id of the dashboard to update (from an earlier
+            ``create_dashboard`` result in this conversation).
+        widgets: the new full widget list, same input spec as
+            ``create_dashboard`` (positions follow the input order; the
+            previous widgets are replaced).
+
+    Returns a JSON object ``{"dashboard": <view>}`` on success, or
+    ``{"error": "<reason>"}`` (invalid widgets, unknown dashboard id).
+    """
+    _emit({"type": "tool_call", "name": "update_dashboard"})
+    try:
+        specs = schemas.validate_widget_inputs(widgets)
+    except ValueError as exc:
+        return _tool_failure("update_dashboard", str(exc))
+    try:
+        dashboard = await dashboard_service.update_dashboard(dashboard_id, None, specs)
+    except HTTPException as exc:
+        return _tool_failure("update_dashboard", str(exc.detail))
+    except Exception:
+        logger.exception("update_dashboard tool failed")
+        return _tool_failure("update_dashboard", "could not update the dashboard")
+    payload = _dashboard_payload(dashboard)
+    _emit(
+        {
+            "type": "tool_result",
+            "name": "update_dashboard",
+            "ok": True,
+            "summary": (
+                f"dashboard '{dashboard.title}' updated with {len(specs)} widget(s)"
+            ),
+        }
+    )
+    _emit_dashboard_event("updated", payload)
+    return json.dumps({"dashboard": payload}, ensure_ascii=False)
+
+
+@tool
+async def remove_widget(dashboard_id: str, widget_id: str) -> str:
+    """Remove one widget from a dashboard and renumber the rest.
+
+    Args:
+        dashboard_id: id of the dashboard holding the widget.
+        widget_id: id of the widget to remove (from an earlier tool
+            result in this conversation).
+
+    Returns a JSON object ``{"dashboard": <view>}`` on success, or
+    ``{"error": "<reason>"}`` (unknown dashboard or widget id).
+    """
+    _emit({"type": "tool_call", "name": "remove_widget"})
+    try:
+        dashboard = await dashboard_service.remove_widget(dashboard_id, widget_id)
+    except HTTPException as exc:
+        return _tool_failure("remove_widget", str(exc.detail))
+    except Exception:
+        logger.exception("remove_widget tool failed")
+        return _tool_failure("remove_widget", "could not remove the widget")
+    payload = _dashboard_payload(dashboard)
+    _emit(
+        {
+            "type": "tool_result",
+            "name": "remove_widget",
+            "ok": True,
+            "summary": (
+                f"widget '{widget_id}' removed from dashboard '{dashboard.title}'"
+            ),
+        }
+    )
+    _emit_dashboard_event("widget_removed", payload)
+    return json.dumps({"dashboard": payload}, ensure_ascii=False)
+
+
 # The tool set bound to the agent model (see app/agent/graph.py).
-TOOLS = [list_documents, search_documents]
+TOOLS = [
+    list_documents,
+    search_documents,
+    create_dashboard,
+    update_dashboard,
+    remove_widget,
+]

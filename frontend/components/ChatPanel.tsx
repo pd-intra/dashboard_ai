@@ -28,12 +28,18 @@ import MarkdownMessage from "@/components/MarkdownMessage";
 const TOOL_PENDING_LABELS: Record<ChatToolName, string> = {
   search_documents: "Searching documents…",
   list_documents: "Listing documents…",
+  create_dashboard: "Building dashboard…",
+  update_dashboard: "Updating dashboard…",
+  remove_widget: "Removing widget…",
 };
 
 /** Compact labels once the tool result arrived. */
 const TOOL_DONE_LABELS: Record<ChatToolName, string> = {
   search_documents: "Searched documents",
   list_documents: "Listed documents",
+  create_dashboard: "Created dashboard",
+  update_dashboard: "Updated dashboard",
+  remove_widget: "Removed widget",
 };
 
 type ToolEntry = Extract<LiveChatEntry, { kind: "tool" }>;

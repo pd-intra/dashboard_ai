@@ -175,8 +175,8 @@ def test_tool_call_and_tool_result_frames(
 ) -> None:
     """The agent may call a tool: the run emits a ``tool_call`` frame,
     then a ``tool_result`` frame (``type``/``name``/``ok``/``summary``)
-    and ends with ``done``. The model is bound with both tools on every
-    run."""
+    and ends with ``done``. The model is bound with the full five-tool
+    set (spec 02 §Tools) on every run."""
     model = scripted_chat(
         [
             [("tool", "list_documents", {})],
@@ -209,7 +209,13 @@ def test_tool_call_and_tool_result_frames(
 
     # The real graph ran two agent rounds (tool call, then the answer).
     assert model.call_index == 2
-    assert model.bound_tools == ["list_documents", "search_documents"]
+    assert model.bound_tools == [
+        "list_documents",
+        "search_documents",
+        "create_dashboard",
+        "update_dashboard",
+        "remove_widget",
+    ]
 
 
 def test_tool_result_json_never_leaks_into_deltas_or_persistence(
@@ -298,6 +304,219 @@ def test_search_documents_tool_event(
     assert tool_result["ok"] is True
     # Empty store: no chunks and no extraction matches.
     assert tool_result["summary"] == "0 chunk(s), 0 extraction match(es)"
+
+
+def test_create_dashboard_tool_emits_dashboard_sse_event(
+    client: TestClient,
+    scripted_chat: Any,
+) -> None:
+    """A dashboard tool call relays the custom ``dashboard`` SSE event
+    (spec 02, M4): ``{"type": "dashboard", "action": "created",
+    "dashboard": <full view>}`` alongside the ``tool_call``/``tool_result``
+    frames, and the dashboard is persisted (visible via the REST list)."""
+    widgets = [
+        {
+            "type": "bar",
+            "title": "Sales per month",
+            "data": [{"label": "Jan", "value": 120}],
+        },
+        {"type": "kpi", "title": "Q1 total", "data": [{"value": 120}]},
+    ]
+    scripted_chat(
+        [
+            [
+                (
+                    "tool",
+                    "create_dashboard",
+                    {"title": "Sales dashboard", "widgets": widgets},
+                )
+            ],
+            [("text", "Built the dashboard.")],
+        ]
+    )
+    response = client.post("/api/chat", json={"message": "Build me a sales dashboard"})
+    assert response.status_code == 200
+
+    frames = parse_sse_frames(response.text)
+    names = [name for name, _data in frames]
+    assert names[0] == "meta"
+    assert names[-1] == "done"
+
+    tool_call = next(data for name, data in frames if name == "tool_call")
+    assert tool_call == {"type": "tool_call", "name": "create_dashboard"}
+    tool_result = next(data for name, data in frames if name == "tool_result")
+    assert tool_result["name"] == "create_dashboard"
+    assert tool_result["ok"] is True
+    # The dashboard event follows the successful tool result.
+    assert names.index("tool_result") < names.index("dashboard") < len(names) - 1
+
+    dashboard_frames = [data for name, data in frames if name == "dashboard"]
+    assert len(dashboard_frames) == 1
+    event = dashboard_frames[0]
+    assert set(event) == {"type", "action", "dashboard"}
+    assert event["action"] == "created"
+    view = event["dashboard"]
+    assert set(view) == {"id", "title", "widgets", "created_at", "updated_at"}
+    assert view["title"] == "Sales dashboard"
+    assert [widget["title"] for widget in view["widgets"]] == [
+        "Sales per month",
+        "Q1 total",
+    ]
+    for widget in view["widgets"]:
+        assert set(widget) == {"id", "type", "title", "data", "config"}
+
+    # Persistence: the same dashboard is served by the REST list.
+    listing = client.get("/api/dashboards").json()["dashboards"]
+    assert len(listing) == 1
+    assert listing[0]["id"] == view["id"]
+
+
+def test_update_dashboard_tool_emits_updated_dashboard_event(
+    client: TestClient,
+    scripted_chat: Any,
+) -> None:
+    """Updating an existing dashboard through the graph relays the
+    ``dashboard`` SSE event with ``action: "updated"`` and the full
+    replacement view (spec 02, M4 event contract)."""
+    created_response = client.post(
+        "/api/dashboards",
+        json={
+            "title": "Sales",
+            "widgets": [
+                {
+                    "type": "bar",
+                    "title": "Sales per month",
+                    "data": [{"label": "Jan", "value": 120}],
+                }
+            ],
+        },
+    )
+    assert created_response.status_code == 201, created_response.text
+    created = created_response.json()
+    scripted_chat(
+        [
+            [
+                (
+                    "tool",
+                    "update_dashboard",
+                    {
+                        "dashboard_id": created["id"],
+                        "widgets": [
+                            {
+                                "type": "line",
+                                "title": "Trend",
+                                "data": [{"label": "Jan", "value": 1}],
+                            }
+                        ],
+                    },
+                )
+            ],
+            [("text", "Updated the dashboard.")],
+        ]
+    )
+
+    response = client.post("/api/chat", json={"message": "Update the dashboard"})
+    assert response.status_code == 200
+
+    frames = parse_sse_frames(response.text)
+    names = [name for name, _data in frames]
+    assert names[-1] == "done"
+    dashboard_frames = [data for name, data in frames if name == "dashboard"]
+    assert len(dashboard_frames) == 1
+    event = dashboard_frames[0]
+    assert set(event) == {"type", "action", "dashboard"}
+    assert event["action"] == "updated"
+    view = event["dashboard"]
+    assert view["id"] == created["id"]
+    assert view["title"] == "Sales"  # title untouched by a widgets update
+    assert [widget["title"] for widget in view["widgets"]] == ["Trend"]
+
+
+def test_remove_widget_tool_emits_widget_removed_dashboard_event(
+    client: TestClient,
+    scripted_chat: Any,
+) -> None:
+    """Removing one widget through the graph relays the ``dashboard``
+    SSE event with ``action: "widget_removed"``; the view carries the
+    remaining widget (spec 02, M4 event contract)."""
+    created_response = client.post(
+        "/api/dashboards",
+        json={
+            "title": "Ordering",
+            "widgets": [
+                {"type": "bar", "title": "First", "data": [{"value": 1}]},
+                {"type": "kpi", "title": "Second", "data": [{"value": 2}]},
+            ],
+        },
+    )
+    assert created_response.status_code == 201, created_response.text
+    created = created_response.json()
+    widget_ids = [widget["id"] for widget in created["widgets"]]
+    scripted_chat(
+        [
+            [
+                (
+                    "tool",
+                    "remove_widget",
+                    {"dashboard_id": created["id"], "widget_id": widget_ids[0]},
+                )
+            ],
+            [("text", "Removed the first widget.")],
+        ]
+    )
+
+    response = client.post("/api/chat", json={"message": "Remove the first widget"})
+    assert response.status_code == 200
+
+    frames = parse_sse_frames(response.text)
+    names = [name for name, _data in frames]
+    assert names[-1] == "done"
+    dashboard_frames = [data for name, data in frames if name == "dashboard"]
+    assert len(dashboard_frames) == 1
+    event = dashboard_frames[0]
+    assert set(event) == {"type", "action", "dashboard"}
+    assert event["action"] == "widget_removed"
+    view = event["dashboard"]
+    assert view["id"] == created["id"]
+    assert [widget["id"] for widget in view["widgets"]] == [widget_ids[1]]
+
+
+def test_invalid_widget_tool_call_streams_error_result_without_dashboard_event(
+    client: TestClient,
+    scripted_chat: Any,
+) -> None:
+    """An invalid widget fails gracefully through the graph: the tool
+    result carries ``ok: false`` with the per-widget reason, no
+    ``dashboard`` event is emitted and nothing is persisted (spec 02:
+    invalid widget ⇒ visible error, no crash)."""
+    scripted_chat(
+        [
+            [
+                (
+                    "tool",
+                    "create_dashboard",
+                    {
+                        "title": "Bad dashboard",
+                        "widgets": [{"type": "scatter", "title": "T", "data": []}],
+                    },
+                )
+            ],
+            [("text", "Sorry, the widget was invalid.")],
+        ]
+    )
+    response = client.post("/api/chat", json={"message": "Build a dashboard"})
+    assert response.status_code == 200
+
+    frames = parse_sse_frames(response.text)
+    names = [name for name, _data in frames]
+    assert names[-1] == "done"
+    assert "dashboard" not in names
+
+    tool_result = next(data for name, data in frames if name == "tool_result")
+    assert tool_result["name"] == "create_dashboard"
+    assert tool_result["ok"] is False
+
+    assert client.get("/api/dashboards").json()["dashboards"] == []
 
 
 def test_model_failure_streams_error_event_without_done(

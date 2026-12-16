@@ -1,7 +1,8 @@
 /**
- * POST-based SSE client (lib/sse.ts) against the frozen M3 contract
+ * POST-based SSE client (lib/sse.ts) against the frozen M3/M4 contract
  * (docs/specs/02-chat-dashboards.md §Streaming): wire-format frame parsing
- * (CRLF tolerance, multi-line data, comments, flush) and streamChat
+ * (CRLF tolerance, multi-line data, comments, flush), the M4 `dashboard`
+ * event dispatch (extra "type" key stripped by zod), and streamChat
  * behaviour (callback ordering, zod validation errors, non-2xx details,
  * silent aborts). global fetch is stubbed: no real network is ever touched.
  */
@@ -87,6 +88,7 @@ function recordingCallbacks() {
     onToolCall: (event) => calls.push({ event: "tool_call", payload: event }),
     onToolResult: (event) =>
       calls.push({ event: "tool_result", payload: event }),
+    onDashboard: (event) => calls.push({ event: "dashboard", payload: event }),
     onError: (event) => calls.push({ event: "error", payload: event }),
     onDone: () => calls.push({ event: "done" }),
   };
@@ -391,6 +393,171 @@ describe("streamChat — event delivery", () => {
       { event: "meta", payload: { conversation_id: "conv-1" } },
       { event: "delta", payload: { content: "tail" } },
     ]);
+  });
+});
+
+describe("streamChat — dashboard events (M4)", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** Frozen DashboardView payload (spec 02 §Widget contract). */
+  const DASHBOARD = {
+    id: "dash-1",
+    title: "Sales dashboard",
+    widgets: [
+      {
+        id: "widget-1",
+        type: "bar",
+        title: "Sales per month",
+        data: [{ label: "Jan", value: 120 }],
+        config: null,
+      },
+    ],
+    created_at: "2026-01-15T12:30:00.000Z",
+    updated_at: "2026-01-16T09:00:00.000Z",
+  };
+
+  /** Wire JSON of a `dashboard` frame, with the extra "type" key the backend echoes. */
+  function dashboardFrameData(
+    action: string,
+    dashboard: unknown = DASHBOARD,
+  ): string {
+    return JSON.stringify({ type: "dashboard", action, dashboard });
+  }
+
+  it("dispatches a created dashboard with the extra type key stripped", async () => {
+    fetchMock.mockResolvedValueOnce(
+      stubStream([
+        frame("meta", '{"conversation_id":"conv-1"}'),
+        frame("dashboard", dashboardFrameData("created")),
+        frame("done", "{}"),
+      ]).response,
+    );
+    const { calls, callbacks } = recordingCallbacks();
+
+    await streamChat({ conversationId: null, message: "Hi" }, callbacks);
+
+    expect(calls).toEqual([
+      { event: "meta", payload: { conversation_id: "conv-1" } },
+      {
+        event: "dashboard",
+        // zod strips the unknown "type" key: the callback sees {action, dashboard}.
+        payload: { action: "created", dashboard: DASHBOARD },
+      },
+      { event: "done" },
+    ]);
+    const dashboardCall = calls.find((call) => call.event === "dashboard");
+    expect(dashboardCall?.payload).not.toHaveProperty("type");
+  });
+
+  it("dispatches updated and widget_removed actions", async () => {
+    fetchMock.mockResolvedValueOnce(
+      stubStream([
+        frame("dashboard", dashboardFrameData("updated")),
+        frame("dashboard", dashboardFrameData("widget_removed")),
+        frame("done", "{}"),
+      ]).response,
+    );
+    const { calls, callbacks } = recordingCallbacks();
+
+    await streamChat({ conversationId: "conv-1", message: "Hi" }, callbacks);
+
+    expect(calls.map((call) => call.event)).toEqual([
+      "dashboard",
+      "dashboard",
+      "done",
+    ]);
+    expect(calls[0].payload).toEqual({
+      action: "updated",
+      dashboard: DASHBOARD,
+    });
+    expect(calls[1].payload).toEqual({
+      action: "widget_removed",
+      dashboard: DASHBOARD,
+    });
+  });
+
+  it("interleaves dashboard events with deltas in arrival order", async () => {
+    fetchMock.mockResolvedValueOnce(
+      stubStream([
+        frame("delta", '{"content":"Created it."}'),
+        frame("dashboard", dashboardFrameData("created")),
+        frame("delta", '{"content":"Want a rename?"}'),
+        frame("done", "{}"),
+      ]).response,
+    );
+    const { calls, callbacks } = recordingCallbacks();
+
+    await streamChat({ conversationId: null, message: "Hi" }, callbacks);
+
+    expect(calls.map((call) => call.event)).toEqual([
+      "delta",
+      "dashboard",
+      "delta",
+      "done",
+    ]);
+  });
+
+  it("rejects with a status-0 ApiError on an unknown dashboard action", async () => {
+    fetchMock.mockResolvedValueOnce(
+      stubStream([
+        frame("dashboard", dashboardFrameData("deleted")),
+        frame("done", "{}"),
+      ]).response,
+    );
+    const { calls, callbacks } = recordingCallbacks();
+
+    const error = await streamChat(
+      { conversationId: null, message: "Hi" },
+      callbacks,
+    ).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 0,
+      message: 'Unexpected "dashboard" event payload.',
+    });
+    // The fatal payload stops the stream: done is never dispatched.
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects a dashboard frame whose dashboard payload is invalid", async () => {
+    fetchMock.mockResolvedValueOnce(
+      stubStream([
+        // Widgets missing their id: not a persisted DashboardView.
+        frame(
+          "dashboard",
+          dashboardFrameData("created", {
+            id: "dash-1",
+            title: "Sales dashboard",
+            widgets: [{ type: "kpi", title: "No id", data: [{ value: 1 }] }],
+            created_at: "2026-01-15T12:30:00.000Z",
+            updated_at: "2026-01-16T09:00:00.000Z",
+          }),
+        ),
+      ]).response,
+    );
+    const { callbacks } = recordingCallbacks();
+
+    const error = await streamChat(
+      { conversationId: null, message: "Hi" },
+      callbacks,
+    ).catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({
+      status: 0,
+      message: 'Unexpected "dashboard" event payload.',
+    });
   });
 });
 

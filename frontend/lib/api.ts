@@ -11,6 +11,10 @@
  * - PUT    /api/settings/llm        -> 200 LlmSettings (422 on validation errors)
  * - GET    /api/conversations       -> 200 {"conversations": Conversation[]}
  * - GET    /api/conversations/{id}  -> 200 ConversationDetail (messages asc)
+ * - GET    /api/dashboards          -> 200 {"dashboards": Dashboard[]}
+ * - POST   /api/dashboards          -> 201 Dashboard
+ * - PUT    /api/dashboards/{id}     -> 200 Dashboard (partial body)
+ * - DELETE /api/dashboards/{id}     -> 204
  *
  * All responses are validated with zod (`lib/types.ts`, `lib/chatTypes.ts`).
  * Non-2xx responses throw an `ApiError` carrying the HTTP status and the
@@ -37,6 +41,12 @@ import {
   type LlmSettingsUpdate,
   type UploadResult,
 } from "./types";
+import {
+  dashboardListResponseSchema,
+  dashboardSchema,
+  type Dashboard,
+  type WidgetInput,
+} from "./widgets";
 import { z } from "zod";
 
 export const API_BASE: string =
@@ -239,6 +249,65 @@ export async function fetchConversation(
     `/api/conversations/${encodeURIComponent(id)}`,
     conversationDetailSchema,
   );
+}
+
+/**
+ * Lists all dashboards with their widgets embedded, newest activity first
+ * (GET /api/dashboards).
+ */
+export async function listDashboards(): Promise<Dashboard[]> {
+  const data = await request("/api/dashboards", dashboardListResponseSchema);
+  return data.dashboards;
+}
+
+/**
+ * Creates a dashboard from widget input specs (POST /api/dashboards): the
+ * server assigns the widget ids and positions (input order). Rejects with
+ * an ApiError carrying the per-widget reasons on validation errors.
+ */
+export async function createDashboard(
+  title: string,
+  widgets: WidgetInput[],
+): Promise<Dashboard> {
+  return request("/api/dashboards", dashboardSchema, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, widgets }),
+  });
+}
+
+/**
+ * Partially updates a dashboard (PUT /api/dashboards/{id}): `title` renames
+ * it, `widgets` replaces the whole widget list (server assigns ids).
+ */
+export async function updateDashboard(
+  id: string,
+  changes: { title?: string; widgets?: WidgetInput[] },
+): Promise<Dashboard> {
+  return request(
+    `/api/dashboards/${encodeURIComponent(id)}`,
+    dashboardSchema,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(changes),
+    },
+  );
+}
+
+/** Deletes a dashboard and its widgets. */
+export async function deleteDashboard(id: string): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/dashboards/${encodeURIComponent(id)}`,
+    { method: "DELETE", cache: "no-store" },
+  );
+  if (!res.ok) {
+    const detail = await readErrorDetail(res);
+    throw new ApiError(
+      res.status,
+      detail ?? `Delete failed with status ${res.status}`,
+    );
+  }
 }
 
 export type { Document, DocumentDetail };

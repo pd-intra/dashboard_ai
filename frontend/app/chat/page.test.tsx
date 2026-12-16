@@ -1,12 +1,15 @@
 /**
  * /chat page (app/chat/page.tsx): header (home link, conversation title,
  * model name from GET /api/settings/llm, LLM settings gear + modal + saved
- * notice), sidebar/ChatPanel wiring, and the M3 roadmap criterion
- * "conversation restored after refresh" (localStorage selection).
+ * notice), sidebar/ChatPanel wiring, the M3 roadmap criterion
+ * "conversation restored after refresh" (localStorage selection), and the
+ * M4 dashboards column (side-by-side layout, SSE dashboard event merged
+ * into the grid, rename/delete wiring).
  *
  * lib/api and lib/sse are mocked: no real network is ever touched. Real
  * timers (like app/page.test.tsx): the deferred mount work settles via
- * findBy and waitFor queries.
+ * findBy and waitFor queries. recharts is stubbed (jsdom has no
+ * ResizeObserver) — same inline stub as the widget component tests.
  */
 
 import {
@@ -16,14 +19,18 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import ChatPage from "@/app/chat/page";
 import {
   ApiError,
+  deleteDashboard,
   fetchConversation,
   fetchLlmSettings,
   listConversations,
+  listDashboards,
+  updateDashboard,
   updateLlmSettings,
 } from "@/lib/api";
 import { streamChat } from "@/lib/sse";
@@ -33,6 +40,34 @@ import type {
   ConversationDetail,
 } from "@/lib/chatTypes";
 import type { LlmSettings } from "@/lib/types";
+import type { Dashboard } from "@/lib/widgets";
+
+vi.mock("recharts", () => {
+  const makeStub = (componentName: string) =>
+    function RechartsStub(props: { children?: unknown }) {
+      return createElement("div", { "data-testid": componentName }, props.children as string);
+    };
+  const componentNames = [
+    "Area",
+    "AreaChart",
+    "Bar",
+    "BarChart",
+    "CartesianGrid",
+    "LabelList",
+    "Legend",
+    "Line",
+    "LineChart",
+    "Pie",
+    "PieChart",
+    "ResponsiveContainer",
+    "Tooltip",
+    "XAxis",
+    "YAxis",
+  ];
+  return Object.fromEntries(
+    componentNames.map((componentName) => [componentName, makeStub(componentName)]),
+  );
+});
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -42,6 +77,9 @@ vi.mock("@/lib/api", async (importOriginal) => {
     fetchConversation: vi.fn(),
     fetchLlmSettings: vi.fn(),
     updateLlmSettings: vi.fn(),
+    listDashboards: vi.fn(),
+    updateDashboard: vi.fn(),
+    deleteDashboard: vi.fn(),
   };
 });
 
@@ -57,6 +95,9 @@ const listConversationsMock = vi.mocked(listConversations);
 const fetchConversationMock = vi.mocked(fetchConversation);
 const fetchLlmSettingsMock = vi.mocked(fetchLlmSettings);
 const updateLlmSettingsMock = vi.mocked(updateLlmSettings);
+const listDashboardsMock = vi.mocked(listDashboards);
+const updateDashboardMock = vi.mocked(updateDashboard);
+const deleteDashboardMock = vi.mocked(deleteDashboard);
 const streamChatMock = vi.mocked(streamChat);
 
 /** localStorage key of the selected conversation (production constant). */
@@ -106,17 +147,43 @@ function makeLlmSettings(overrides: Partial<LlmSettings> = {}): LlmSettings {
   };
 }
 
+/** Frozen M4 dashboard row (spec 02 §Widget contract). */
+function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
+  return {
+    id: "dash-1",
+    title: "Sales dashboard",
+    widgets: [
+      {
+        id: "widget-1",
+        type: "bar",
+        title: "Sales per month",
+        data: [{ label: "Jan", value: 120 }],
+        config: null,
+      },
+    ],
+    created_at: CREATED_AT,
+    updated_at: CREATED_AT,
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   window.localStorage.clear();
   listConversationsMock.mockReset();
   fetchConversationMock.mockReset();
   fetchLlmSettingsMock.mockReset();
   updateLlmSettingsMock.mockReset();
+  listDashboardsMock.mockReset();
+  updateDashboardMock.mockReset();
+  deleteDashboardMock.mockReset();
   streamChatMock.mockReset();
   listConversationsMock.mockResolvedValue([]);
   fetchConversationMock.mockResolvedValue(makeConversationDetail());
   fetchLlmSettingsMock.mockResolvedValue(makeLlmSettings());
   updateLlmSettingsMock.mockResolvedValue(makeLlmSettings());
+  listDashboardsMock.mockResolvedValue([]);
+  updateDashboardMock.mockResolvedValue(makeDashboard());
+  deleteDashboardMock.mockResolvedValue(undefined);
   streamChatMock.mockResolvedValue(undefined);
 });
 
@@ -309,6 +376,106 @@ describe("/chat — composer wiring", () => {
       }),
       expect.anything(),
       expect.anything(),
+    );
+  });
+});
+
+describe("/chat — dashboards column (M4)", () => {
+  it("renders the Dashboards column alongside the chat panel", async () => {
+    render(<ChatPage />);
+
+    // The column region and the chat composer coexist on the page.
+    expect(
+      await screen.findByRole("region", { name: "Dashboards" }),
+    ).toBeInTheDocument();
+    expect(await screen.findByLabelText("Chat message")).toBeInTheDocument();
+    // Empty state until the agent builds one.
+    expect(
+      screen.getByText("No dashboards yet — ask the agent to build one."),
+    ).toBeInTheDocument();
+  });
+
+  it("loads the dashboard list on mount and renders the selected dashboard", async () => {
+    const dashboard = makeDashboard();
+    listDashboardsMock.mockResolvedValue([dashboard]);
+    render(<ChatPage />);
+
+    expect(await screen.findByRole("heading", { name: /Sales dashboard/ })).toBeInTheDocument();
+    // The selected dashboard's widgets render through WidgetChart.
+    expect(
+      screen.getByRole("region", { name: "Sales per month" }),
+    ).toBeInTheDocument();
+  });
+
+  it("merges a dashboard SSE event from the stream into the grid", async () => {
+    const created = makeDashboard({ id: "dash-2", title: "Ops dashboard" });
+    streamChatMock.mockImplementation(async (_request, callbacks) => {
+      callbacks?.onMeta({ conversation_id: "conv-1" });
+      callbacks?.onDashboard({ action: "created", dashboard: created });
+      callbacks?.onDone();
+    });
+    render(<ChatPage />);
+
+    const textarea = await screen.findByLabelText("Chat message");
+    fireEvent.change(textarea, { target: { value: "Build me a dashboard" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    // The created dashboard is selected in the grid without any reload.
+    expect(
+      await screen.findByRole("heading", { name: /Ops dashboard/ }),
+    ).toBeInTheDocument();
+    expect(listDashboardsMock).toHaveBeenCalledTimes(1); // Mount fetch only.
+  });
+
+  it("wires the grid delete button to the delete API after confirmation", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const dashboard = makeDashboard();
+    listDashboardsMock.mockResolvedValue([dashboard]);
+    render(<ChatPage />);
+
+    await screen.findByRole("heading", { name: /Sales dashboard/ });
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(deleteDashboardMock).toHaveBeenCalledWith("dash-1"));
+    // The row disappears from the column once the deletion succeeds.
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("heading", { name: /Sales dashboard/ }),
+      ).not.toBeInTheDocument(),
+    );
+  });
+
+  it("wires the grid rename button to the update API", async () => {
+    const dashboard = makeDashboard();
+    listDashboardsMock.mockResolvedValue([dashboard]);
+    updateDashboardMock.mockResolvedValue(
+      makeDashboard({ title: "Revenue dashboard" }),
+    );
+    render(<ChatPage />);
+
+    await screen.findByRole("heading", { name: /Sales dashboard/ });
+    fireEvent.click(screen.getByRole("button", { name: "Rename" }));
+    const input = screen.getByRole("textbox", { name: "Dashboard title" });
+    fireEvent.change(input, { target: { value: "Revenue dashboard" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(updateDashboardMock).toHaveBeenCalledWith("dash-1", {
+        title: "Revenue dashboard",
+      }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: /Revenue dashboard/ }),
+    ).toBeInTheDocument();
+  });
+
+  it("surfaces a dashboard list failure in the column", async () => {
+    listDashboardsMock.mockRejectedValue(new Error("Backend unavailable"));
+    render(<ChatPage />);
+
+    const region = await screen.findByRole("region", { name: "Dashboards" });
+    await waitFor(() =>
+      expect(region).toHaveTextContent("Backend unavailable"),
     );
   });
 });
