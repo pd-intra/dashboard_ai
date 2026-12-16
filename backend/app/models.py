@@ -177,6 +177,14 @@ class Dashboard(Base):
     An ordered widget list rendered side by side with the chat; the
     widgets are persisted here (simple stacked grid, no drag & drop in
     the MVP) so a dashboard survives refreshes and restarts.
+
+    ``conversation_id`` scopes the dashboard to the conversation that
+    created it (the chat ``thread_id``): switching conversations never
+    shows another conversation's dashboards. ``NULL`` marks a legacy
+    row (created before the scoping change) — invisible in the scoped
+    UI by design. The physical foreign key exists on fresh databases
+    only: SQLite cannot add FK constraints via ``ALTER TABLE``, so the
+    startup migration in ``app/db.py`` adds the column without it.
     """
 
     __tablename__ = "dashboards"
@@ -185,6 +193,12 @@ class Dashboard(Base):
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
     title: Mapped[str] = mapped_column(String(200))
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("conversations.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow

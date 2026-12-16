@@ -31,6 +31,7 @@ def to_view(dashboard: Dashboard) -> schemas.DashboardView:
     return schemas.DashboardView(
         id=dashboard.id,
         title=dashboard.title,
+        conversation_id=dashboard.conversation_id,
         widgets=[
             schemas.WidgetView(
                 id=widget.id,
@@ -61,13 +62,30 @@ def _build_widgets(widgets: Sequence[schemas.WidgetSpec]) -> list[Widget]:
     ]
 
 
-async def list_dashboards() -> list[Dashboard]:
-    """All dashboards, most recent activity first."""
+async def list_dashboards(conversation_id: str | None = None) -> list[Dashboard]:
+    """Dashboards, most recent activity first.
+
+    When ``conversation_id`` is given (non-blank), only that
+    conversation's dashboards are returned — legacy rows with no
+    conversation are excluded. ``None`` (or blank) returns all
+    dashboards (unchanged default).
+    """
+    statement = select(Dashboard)
+    if conversation_id:
+        statement = statement.where(Dashboard.conversation_id == conversation_id)
+    statement = statement.order_by(Dashboard.updated_at.desc(), Dashboard.id.desc())
     async with db.session_factory() as session:
-        result = await session.execute(
-            select(Dashboard).order_by(Dashboard.updated_at.desc(), Dashboard.id.desc())
-        )
+        result = await session.execute(statement)
         return list(result.scalars())
+
+
+def _dashboard_not_found(dashboard_id: str) -> HTTPException:
+    """The frozen 404 for an unknown — or foreign-conversation — dashboard.
+
+    A dashboard belonging to another conversation must produce the exact
+    same payload as an unknown id (no existence leak across conversations).
+    """
+    return HTTPException(status_code=404, detail=f"dashboard not found: {dashboard_id}")
 
 
 async def get_dashboard(dashboard_id: str) -> Dashboard | None:
@@ -77,13 +95,20 @@ async def get_dashboard(dashboard_id: str) -> Dashboard | None:
 
 
 async def create_dashboard(
-    title: str, widgets: Sequence[schemas.WidgetSpec]
+    title: str,
+    widgets: Sequence[schemas.WidgetSpec],
+    conversation_id: str | None = None,
 ) -> Dashboard:
-    """Persist a new dashboard with its widgets (positions in input order)."""
+    """Persist a new dashboard with its widgets (positions in input order).
+
+    ``conversation_id`` scopes the dashboard to the conversation that
+    created it; ``None`` keeps it unscoped (legacy row).
+    """
     async with db.session_factory() as session:
         dashboard = Dashboard(
             id=str(uuid.uuid4()),
             title=title,
+            conversation_id=conversation_id,
             widgets=_build_widgets(widgets),
         )
         session.add(dashboard)
@@ -98,6 +123,7 @@ async def update_dashboard(
     dashboard_id: str,
     title: str | None,
     widgets: Sequence[schemas.WidgetSpec] | None,
+    conversation_id: str | None = None,
 ) -> Dashboard:
     """Apply a partial update; 404 when the dashboard is unknown.
 
@@ -106,13 +132,17 @@ async def update_dashboard(
     the delete-orphan cascade). ``updated_at`` is bumped explicitly on
     every applied change (a child-only change does not touch the row,
     so the ``onupdate`` hook would not fire).
+
+    When ``conversation_id`` is given, the dashboard must belong to that
+    conversation: a foreign (or unknown) id fails with the same frozen
+    404 (no existence leak). ``None`` keeps the lookup unscoped.
     """
     async with db.session_factory() as session:
         dashboard = await session.get(Dashboard, dashboard_id)
-        if dashboard is None:
-            raise HTTPException(
-                status_code=404, detail=f"dashboard not found: {dashboard_id}"
-            )
+        if dashboard is None or (
+            conversation_id is not None and dashboard.conversation_id != conversation_id
+        ):
+            raise _dashboard_not_found(dashboard_id)
         if title is not None:
             dashboard.title = title
         if widgets is not None:
@@ -128,26 +158,33 @@ async def delete_dashboard(dashboard_id: str) -> None:
     async with db.session_factory() as session:
         dashboard = await session.get(Dashboard, dashboard_id)
         if dashboard is None:
-            raise HTTPException(
-                status_code=404, detail=f"dashboard not found: {dashboard_id}"
-            )
+            raise _dashboard_not_found(dashboard_id)
         await session.delete(dashboard)
         await session.commit()
         logger.info("Deleted dashboard %s", dashboard_id)
 
 
-async def remove_widget(dashboard_id: str, widget_id: str) -> Dashboard:
+async def remove_widget(
+    dashboard_id: str,
+    widget_id: str,
+    conversation_id: str | None = None,
+) -> Dashboard:
     """Remove one widget and renumber the remaining positions.
 
     404 when the dashboard or the widget is unknown. The other widgets
     keep their relative order; only their ``position`` values shift.
+
+    When ``conversation_id`` is given, the dashboard must belong to that
+    conversation: a foreign (or unknown) dashboard id fails with the same
+    frozen 404 as an unknown one (no existence leak). ``None`` keeps the
+    lookup unscoped.
     """
     async with db.session_factory() as session:
         dashboard = await session.get(Dashboard, dashboard_id)
-        if dashboard is None:
-            raise HTTPException(
-                status_code=404, detail=f"dashboard not found: {dashboard_id}"
-            )
+        if dashboard is None or (
+            conversation_id is not None and dashboard.conversation_id != conversation_id
+        ):
+            raise _dashboard_not_found(dashboard_id)
         target = next(
             (widget for widget in dashboard.widgets if widget.id == widget_id), None
         )

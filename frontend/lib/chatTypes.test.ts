@@ -269,6 +269,7 @@ describe("dashboardEventSchema (SSE `dashboard` event)", () => {
   const DASHBOARD = {
     id: "dash-1",
     title: "Sales dashboard",
+    conversation_id: "conv-1",
     widgets: [
       {
         id: "widget-1",

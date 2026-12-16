@@ -92,6 +92,12 @@ export type Widget = z.infer<typeof widgetSchema>;
 export const dashboardSchema = z.object({
   id: z.string(),
   title: z.string(),
+  /**
+   * Owning conversation (frozen contract). Nullable: legacy rows predate
+   * conversation ownership and carry `null` — a scoped fetch never returns
+   * them, and the panel treats a mismatched id as "not mine".
+   */
+  conversation_id: z.string().nullable(),
   /** Widgets in display order (the server orders them by position). */
   widgets: z.array(widgetSchema),
   created_at: z.string(),

@@ -1,9 +1,10 @@
 /**
  * M4 dashboard endpoints (lib/api.ts) against the frozen wire contract
  * (docs/specs/02-chat-dashboards.md §API, docs/specs/03-architecture.md):
- * GET /api/dashboards -> {"dashboards": [...]}, POST /api/dashboards (201),
- * PUT /api/dashboards/{id} (partial body), DELETE /api/dashboards/{id} (204,
- * no body). global fetch is stubbed: no real network is ever touched.
+ * GET /api/dashboards (optionally scoped with ?conversation_id=<id>) ->
+ * {"dashboards": [...]}, POST /api/dashboards (201), PUT
+ * /api/dashboards/{id} (partial body), DELETE /api/dashboards/{id} (204, no
+ * body). global fetch is stubbed: no real network is ever touched.
  *
  * Colocated helpers: fixtures.ts only covers documents (not editable here),
  * so the dashboard fixtures are defined locally (same convention as
@@ -44,6 +45,7 @@ function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
   return {
     id: "dash-1",
     title: "Sales dashboard",
+    conversation_id: "conv-1",
     widgets: [
       {
         id: "widget-1",
@@ -107,6 +109,24 @@ describe("M4 dashboard endpoints", () => {
       await expect(listDashboards()).resolves.toEqual([]);
     });
 
+    it("scopes the list to a conversation via the query string", async () => {
+      fetchMock.mockResolvedValueOnce(stubResponse(200, { dashboards: [] }));
+
+      await listDashboards("conv-1");
+      const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe(`${API_BASE}/api/dashboards?conversation_id=conv-1`);
+    });
+
+    it("URL-encodes the conversation id", async () => {
+      fetchMock.mockResolvedValueOnce(stubResponse(200, { dashboards: [] }));
+
+      await listDashboards("conv 1&2");
+      const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe(
+        `${API_BASE}/api/dashboards?conversation_id=conv%201%262`,
+      );
+    });
+
     it("throws an ApiError naming the endpoint on a malformed envelope", async () => {
       fetchMock.mockResolvedValueOnce(stubResponse(200, { dashboards: "nope" }));
 
@@ -123,6 +143,7 @@ describe("M4 dashboard endpoints", () => {
             {
               id: "dash-1",
               title: "Sales dashboard",
+              conversation_id: "conv-1",
               widgets: [{ type: "kpi", title: "No id", data: [{ value: 1 }] }],
               created_at: CREATED_AT,
               updated_at: UPDATED_AT,

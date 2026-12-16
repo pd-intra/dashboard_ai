@@ -8,15 +8,19 @@
  * reused from the home page).
  *
  * Chat and dashboards sit side by side on large screens (chat first,
- * ~60/40) and stack on smaller ones; the dashboards column scrolls
- * internally. The SSE `dashboard` events of the chat stream are merged
- * into the dashboards state (useDashboards.applyDashboardEvent).
+ * ~60/40) and stack on smaller ones. On lg+ the page fits the viewport
+ * (fixed header) and the chat transcript and the dashboards column each
+ * scroll in their own area; below lg the whole page scrolls. The SSE
+ * `dashboard` events of the chat stream are merged into the dashboards
+ * state (useDashboards.applyDashboardEvent), scoped to the selected
+ * conversation: switching conversations swaps the panel, a new chat shows
+ * an empty one.
  *
  * The selected conversation is persisted in localStorage (useChat), so a
  * refresh restores it — M3 roadmap criterion.
  */
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 
 import ChatPanel from "@/components/ChatPanel";
@@ -26,10 +30,26 @@ import LLMSettingsModal from "@/components/LLMSettingsModal";
 import { useChat } from "@/hooks/useChat";
 import { useDashboards } from "@/hooks/useDashboards";
 import { fetchLlmSettings } from "@/lib/api";
+import type { DashboardEvent } from "@/lib/chatTypes";
 
 export default function ChatPage() {
-  const dashboards = useDashboards();
-  const chat = useChat({ onDashboard: dashboards.applyDashboardEvent });
+  // Hook cycle: useDashboards is scoped to the selected conversation (a
+  // useChat output) while useChat forwards dashboard SSE events to
+  // useDashboards. A stable forwarder reading the latest handler from a ref
+  // breaks the cycle (same deferral pattern as useChat's onDashboardRef).
+  const applyDashboardEventRef =
+    useRef<((event: DashboardEvent) => void) | null>(null);
+  const handleDashboardEvent = useCallback((event: DashboardEvent) => {
+    applyDashboardEventRef.current?.(event);
+  }, []);
+
+  const chat = useChat({ onDashboard: handleDashboardEvent });
+  const dashboards = useDashboards(chat.selectedId);
+
+  useEffect(() => {
+    applyDashboardEventRef.current = dashboards.applyDashboardEvent;
+  }, [dashboards.applyDashboardEvent]);
+
   const [modelName, setModelName] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<string | null>(null);
@@ -71,7 +91,10 @@ export default function ChatPage() {
       (chat.selectedId === null ? "New chat" : "Chat"));
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+    // lg+: the page fills the viewport (fixed header, no document scroll);
+    // the transcript and the dashboards column scroll in their own areas.
+    // Below lg the page keeps its natural document scrolling.
+    <div className="flex min-h-0 flex-1 flex-col md:flex-row lg:h-dvh lg:overflow-hidden">
       <aside className="max-h-40 shrink-0 overflow-y-auto border-b border-neutral-200 md:max-h-none md:w-64 md:border-b-0 md:border-r">
         <ConversationList
           conversations={chat.conversations}

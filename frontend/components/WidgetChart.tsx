@@ -10,8 +10,9 @@
  * - kpi: card showing data[0][config.valueKey ?? "value"] + unit suffix;
  * - table: config.columns ?? Object.keys(data[0]).
  *
- * A semantic mismatch (key missing from the data, no columns, pie without
- * numeric values) renders a visible per-widget error card — never a crash.
+ * A semantic mismatch (key missing from the data, no columns, a value chart
+ * without numeric values) renders a visible per-widget error card — never a
+ * crash.
  * Widget data is plain text/numbers only: everything goes through React
  * text nodes (no dangerouslySetInnerHTML anywhere).
  */
@@ -124,17 +125,19 @@ function resolveKpiKey(widget: Widget): KpiResolution | { reason: string } {
 }
 
 /**
- * Resolves a pie widget: axis keys plus the frozen "magnitudes" check — a
- * pie renders slices only when at least one row carries a numeric value
- * for the resolved y key. Single source of truth shared by `findWidgetError`
- * and `PieWidget`, so validation and rendering can never diverge.
+ * Resolves a value chart (pie, bar, line, area): axis keys plus the frozen
+ * "magnitudes" check — a value chart renders only when at least one row
+ * carries a numeric value for the resolved y key (no slices, no series,
+ * never a blank chart). Single source of truth shared by `findWidgetError`
+ * and the chart components, so validation and rendering can never diverge.
  */
-function resolvePie(widget: Widget): AxisKeys | { reason: string } {
+function resolveChartKeys(widget: Widget): AxisKeys | { reason: string } {
   const resolution = resolveAxisKeys(widget);
   if ("reason" in resolution) {
     return resolution;
   }
-  // A pie needs magnitudes: without any numeric value there is no slice.
+  // Value charts need magnitudes: without any numeric value on the y key
+  // there is nothing to plot (spec 02 §Widget contract).
   const hasNumeric = widget.data.some(
     (row) => typeof row[resolution.yKey] === "number",
   );
@@ -180,13 +183,9 @@ export function findWidgetError(widget: Widget): string | null {
       const resolution = resolveTableColumns(widget);
       return "reason" in resolution ? resolution.reason : null;
     }
-    case "pie": {
-      const resolution = resolvePie(widget);
-      return "reason" in resolution ? resolution.reason : null;
-    }
     default: {
-      // bar / line / area
-      const resolution = resolveAxisKeys(widget);
+      // pie / bar / line / area: every value chart shares the magnitudes check.
+      const resolution = resolveChartKeys(widget);
       return "reason" in resolution ? resolution.reason : null;
     }
   }
@@ -213,7 +212,7 @@ function makeTooltipFormatter(unit: string | undefined) {
 }
 
 function CartesianWidget({ widget }: { widget: Widget }) {
-  const resolution = resolveAxisKeys(widget);
+  const resolution = resolveChartKeys(widget);
   if ("reason" in resolution) {
     return <WidgetErrorCard reason={resolution.reason} />;
   }
@@ -278,7 +277,7 @@ function CartesianWidget({ widget }: { widget: Widget }) {
 }
 
 function PieWidget({ widget }: { widget: Widget }) {
-  const resolution = resolvePie(widget);
+  const resolution = resolveChartKeys(widget);
   if ("reason" in resolution) {
     return <WidgetErrorCard reason={resolution.reason} />;
   }

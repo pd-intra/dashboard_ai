@@ -15,6 +15,16 @@ tests pin end to end):
 - ``remove_widget``: remaining widgets are renumbered to contiguous
   0-based positions; unknown dashboard / widget ids fail gracefully.
 
+Conversation scoping (M4 bug fix): direct invocations (outside any
+graph run) have no thread id — creation stays unscoped (``null``) and
+the scoped tools keep their unscoped behavior. Inside a graph run the
+thread id comes from ``langgraph.config.get_config()``: ``create_dashboard``
+ties the dashboard to the conversation, and ``update_dashboard`` /
+``remove_widget`` only accept dashboards of that conversation (a
+foreign id fails with the SAME "dashboard not found" payload as an
+unknown one — no existence leak). The helper and the scoping are
+pinned here with a monkeypatched ``get_config``.
+
 The tools never raise: every failure is a structured error payload the
 agent can correct (spec 02: invalid widget ⇒ the agent gets the reason
 and can fix its call).
@@ -26,14 +36,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from app import db
+from app import db, schemas
 from app.agent import tools as agent_tools
 from app.agent.tools import create_dashboard, remove_widget, update_dashboard
 from app.db import init_db
-from app.models import Dashboard
+from app.models import Conversation, Dashboard
 from app.services import dashboards as dashboard_service
 
-VIEW_KEYS = {"id", "title", "widgets", "created_at", "updated_at"}
+VIEW_KEYS = {"id", "title", "conversation_id", "widgets", "created_at", "updated_at"}
 WIDGET_KEYS = {"id", "type", "title", "data", "config"}
 
 # A minimal valid widget input (no id: the server assigns it).
@@ -121,6 +131,8 @@ async def test_create_dashboard_persists_and_returns_the_view() -> None:
     view = payload["dashboard"]
     _assert_view(view)
     assert view["title"] == "Sales dashboard"  # trimmed by the contract
+    # Direct invocation (no graph run): no thread id → unscoped legacy row.
+    assert view["conversation_id"] is None
     assert [widget["title"] for widget in view["widgets"]] == [
         "Sales per month",
         "Q1 total",
@@ -128,6 +140,7 @@ async def test_create_dashboard_persists_and_returns_the_view() -> None:
     # Persistence: the service/store serves the same dashboard.
     listing = await dashboard_service.list_dashboards()
     assert [dashboard.id for dashboard in listing] == [view["id"]]
+    assert listing[0].conversation_id is None
     _assert_same_view(
         dashboard_service.to_view(listing[0]).model_dump(mode="json"), view
     )
@@ -389,3 +402,241 @@ async def test_remove_widget_unknown_widget_returns_error() -> None:
     stored_dashboard = await dashboard_service.get_dashboard(created["id"])
     assert stored_dashboard is not None
     assert [widget.title for widget in stored_dashboard.widgets] == ["Sales per month"]
+
+
+# --- Conversation scoping (M4 bug fix) ------------------------------------------
+
+
+def _pin_run_config(monkeypatch: pytest.MonkeyPatch, thread_id: str | None) -> None:
+    """Pin the ``get_config`` seam the scoping helper reads.
+
+    A string ``thread_id`` simulates a graph run carrying that thread
+    id; ``None`` simulates the outside-graph state (``get_config``
+    raises ``RuntimeError``, like a direct ``tool.ainvoke`` call).
+    """
+    if thread_id is None:
+
+        def broken() -> dict[str, Any]:
+            raise RuntimeError("Called get_config outside of a runnable context")
+
+        monkeypatch.setattr(agent_tools, "get_config", broken)
+    else:
+        config: dict[str, Any] = {"configurable": {"thread_id": thread_id}}
+        monkeypatch.setattr(agent_tools, "get_config", lambda: config)
+
+
+async def _seed_conversation(conversation_id: str) -> None:
+    """Seed a ``conversations`` row through the ORM (the fresh-database
+    FK on ``dashboards.conversation_id`` requires it)."""
+    async with db.session_factory() as session:
+        session.add(Conversation(id=conversation_id, title="Seeded"))
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        pytest.param(
+            {"configurable": {"thread_id": "conv-1"}}, "conv-1", id="thread-id"
+        ),
+        pytest.param({}, None, id="no-configurable"),
+        pytest.param({"configurable": None}, None, id="configurable-null"),
+        pytest.param({"configurable": {}}, None, id="no-thread-id"),
+        pytest.param({"configurable": {"thread_id": ""}}, None, id="blank-thread-id"),
+        pytest.param(
+            {"configurable": {"thread_id": 42}}, None, id="non-string-thread-id"
+        ),
+    ],
+)
+def test_current_conversation_id_reads_thread_id(
+    monkeypatch: pytest.MonkeyPatch, config: dict[str, Any], expected: str | None
+) -> None:
+    """``_current_conversation_id`` reads ``configurable.thread_id`` and
+    degrades to ``None`` for anything but a non-empty string."""
+    monkeypatch.setattr(agent_tools, "get_config", lambda: config)
+    assert agent_tools._current_conversation_id() == expected
+
+
+def test_current_conversation_id_degrades_outside_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside a graph run ``get_config`` raises ``RuntimeError``: the
+    helper catches ANY exception and returns ``None`` (unscoped)."""
+    _pin_run_config(monkeypatch, None)
+    assert agent_tools._current_conversation_id() is None
+
+
+async def test_create_dashboard_ties_dashboard_to_thread_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Inside a graph run the created dashboard belongs to the current
+    conversation: the view AND the stored row carry the thread id."""
+    await init_db()
+    await _seed_conversation("conv-a")
+    _pin_run_config(monkeypatch, "conv-a")
+
+    payload = json.loads(
+        await create_dashboard.ainvoke({"title": "Scoped", "widgets": [WIDGET]})
+    )
+
+    view = payload["dashboard"]
+    assert view["conversation_id"] == "conv-a"
+    stored = await dashboard_service.get_dashboard(view["id"])
+    assert stored is not None
+    assert stored.conversation_id == "conv-a"
+
+
+async def test_update_dashboard_scoped_to_thread_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dashboard of the current conversation updates normally through
+    the tool; the view keeps its conversation id."""
+    await init_db()
+    await _seed_conversation("conv-a")
+    specs = schemas.validate_widget_inputs([WIDGET])
+    dashboard = await dashboard_service.create_dashboard(
+        "Scoped", specs, conversation_id="conv-a"
+    )
+    _pin_run_config(monkeypatch, "conv-a")
+
+    payload = json.loads(
+        await update_dashboard.ainvoke(
+            {"dashboard_id": dashboard.id, "widgets": [WIDGET]}
+        )
+    )
+
+    assert payload["dashboard"]["id"] == dashboard.id
+    assert payload["dashboard"]["conversation_id"] == "conv-a"
+    assert [widget["title"] for widget in payload["dashboard"]["widgets"]] == [
+        "Sales per month"
+    ]
+
+
+async def test_update_dashboard_foreign_dashboard_is_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dashboard of ANOTHER conversation fails with the SAME payload
+    as an unknown id (no existence leak) and stays untouched."""
+    await init_db()
+    await _seed_conversation("conv-a")
+    await _seed_conversation("conv-b")
+    specs = schemas.validate_widget_inputs([WIDGET])
+    dashboard = await dashboard_service.create_dashboard(
+        "Foreign", specs, conversation_id="conv-a"
+    )
+    _pin_run_config(monkeypatch, "conv-b")
+
+    payload = json.loads(
+        await update_dashboard.ainvoke(
+            {"dashboard_id": dashboard.id, "widgets": [WIDGET]}
+        )
+    )
+
+    assert payload == {"error": f"dashboard not found: {dashboard.id}"}
+    # Identical wording as the unknown-id case:
+    unknown = json.loads(
+        await update_dashboard.ainvoke(
+            {"dashboard_id": "no-such-id", "widgets": [WIDGET]}
+        )
+    )
+    assert unknown == {"error": "dashboard not found: no-such-id"}
+    stored = await dashboard_service.get_dashboard(dashboard.id)
+    assert stored is not None
+    assert stored.title == "Foreign"  # untouched
+
+
+async def test_update_dashboard_without_thread_id_is_unscoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No thread id (direct invocation): the lookup stays unscoped — a
+    legacy (NULL) dashboard updates normally."""
+    await init_db()
+    specs = schemas.validate_widget_inputs([WIDGET])
+    dashboard = await dashboard_service.create_dashboard("Legacy", specs)
+    _pin_run_config(monkeypatch, None)
+
+    payload = json.loads(
+        await update_dashboard.ainvoke(
+            {"dashboard_id": dashboard.id, "widgets": [WIDGET]}
+        )
+    )
+
+    assert payload["dashboard"]["id"] == dashboard.id
+    assert payload["dashboard"]["conversation_id"] is None
+
+
+async def test_remove_widget_scoped_to_thread_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dashboard of the current conversation loses its widget through
+    the tool; the view keeps its conversation id."""
+    await init_db()
+    await _seed_conversation("conv-a")
+    specs = schemas.validate_widget_inputs([WIDGET, _widget_input(title="Second")])
+    dashboard = await dashboard_service.create_dashboard(
+        "Scoped", specs, conversation_id="conv-a"
+    )
+    widget_id = dashboard.widgets[0].id
+    _pin_run_config(monkeypatch, "conv-a")
+
+    payload = json.loads(
+        await remove_widget.ainvoke(
+            {"dashboard_id": dashboard.id, "widget_id": widget_id}
+        )
+    )
+
+    assert payload["dashboard"]["id"] == dashboard.id
+    assert payload["dashboard"]["conversation_id"] == "conv-a"
+    assert [widget["title"] for widget in payload["dashboard"]["widgets"]] == ["Second"]
+
+
+async def test_remove_widget_foreign_dashboard_is_not_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dashboard of ANOTHER conversation fails with the SAME payload
+    as an unknown id (no existence leak); nothing is removed."""
+    await init_db()
+    await _seed_conversation("conv-a")
+    await _seed_conversation("conv-b")
+    specs = schemas.validate_widget_inputs([WIDGET])
+    dashboard = await dashboard_service.create_dashboard(
+        "Foreign", specs, conversation_id="conv-a"
+    )
+    widget_id = dashboard.widgets[0].id
+    _pin_run_config(monkeypatch, "conv-b")
+
+    payload = json.loads(
+        await remove_widget.ainvoke(
+            {"dashboard_id": dashboard.id, "widget_id": widget_id}
+        )
+    )
+
+    assert payload == {"error": f"dashboard not found: {dashboard.id}"}
+    unknown = json.loads(
+        await remove_widget.ainvoke({"dashboard_id": "no-such-id", "widget_id": "w-1"})
+    )
+    assert unknown == {"error": "dashboard not found: no-such-id"}
+    stored = await dashboard_service.get_dashboard(dashboard.id)
+    assert stored is not None
+    assert [widget.id for widget in stored.widgets] == [widget_id]  # untouched
+
+
+async def test_remove_widget_without_thread_id_is_unscoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No thread id (direct invocation): the lookup stays unscoped — a
+    legacy (NULL) dashboard loses its widget normally."""
+    await init_db()
+    specs = schemas.validate_widget_inputs([WIDGET])
+    dashboard = await dashboard_service.create_dashboard("Legacy", specs)
+    widget_id = dashboard.widgets[0].id
+    _pin_run_config(monkeypatch, None)
+
+    payload = json.loads(
+        await remove_widget.ainvoke(
+            {"dashboard_id": dashboard.id, "widget_id": widget_id}
+        )
+    )
+
+    assert payload["dashboard"]["id"] == dashboard.id
+    assert payload["dashboard"]["widgets"] == []

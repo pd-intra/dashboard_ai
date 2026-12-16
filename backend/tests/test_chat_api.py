@@ -22,12 +22,14 @@ frozen payloads and the persisted assistant message is exactly the answer.
 """
 
 import json
+import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
 from app.agent import tools as agent_tools
 from fastapi.testclient import TestClient
-from helpers import fake_query_embedder, parse_sse_frames
+from helpers import fake_query_embedder, parse_sse_frames, seed_conversation
 
 
 def _stream(
@@ -313,7 +315,10 @@ def test_create_dashboard_tool_emits_dashboard_sse_event(
     """A dashboard tool call relays the custom ``dashboard`` SSE event
     (spec 02, M4): ``{"type": "dashboard", "action": "created",
     "dashboard": <full view>}`` alongside the ``tool_call``/``tool_result``
-    frames, and the dashboard is persisted (visible via the REST list)."""
+    frames, and the dashboard is persisted (visible via the REST list).
+
+    The streamed view carries the ``conversation_id`` of the running
+    chat (M4 scoping): the dashboard is tied to its conversation."""
     widgets = [
         {
             "type": "bar",
@@ -356,8 +361,18 @@ def test_create_dashboard_tool_emits_dashboard_sse_event(
     assert set(event) == {"type", "action", "dashboard"}
     assert event["action"] == "created"
     view = event["dashboard"]
-    assert set(view) == {"id", "title", "widgets", "created_at", "updated_at"}
+    assert set(view) == {
+        "id",
+        "title",
+        "conversation_id",
+        "widgets",
+        "created_at",
+        "updated_at",
+    }
     assert view["title"] == "Sales dashboard"
+    # M4 scoping: the SSE view carries the running conversation's id.
+    conversation_id = frames[0][1]["conversation_id"]
+    assert view["conversation_id"] == conversation_id
     assert [widget["title"] for widget in view["widgets"]] == [
         "Sales per month",
         "Q1 total",
@@ -365,19 +380,32 @@ def test_create_dashboard_tool_emits_dashboard_sse_event(
     for widget in view["widgets"]:
         assert set(widget) == {"id", "type", "title", "data", "config"}
 
-    # Persistence: the same dashboard is served by the REST list.
+    # Persistence: the same dashboard is served by the REST list — and
+    # only by the scoped list of ITS conversation.
     listing = client.get("/api/dashboards").json()["dashboards"]
     assert len(listing) == 1
     assert listing[0]["id"] == view["id"]
+    assert listing[0]["conversation_id"] == conversation_id
+    scoped = client.get(
+        "/api/dashboards", params={"conversation_id": conversation_id}
+    ).json()["dashboards"]
+    assert [item["id"] for item in scoped] == [view["id"]]
 
 
 def test_update_dashboard_tool_emits_updated_dashboard_event(
     client: TestClient,
     scripted_chat: Any,
+    isolated_app: Path,
 ) -> None:
     """Updating an existing dashboard through the graph relays the
     ``dashboard`` SSE event with ``action: "updated"`` and the full
-    replacement view (spec 02, M4 event contract)."""
+    replacement view (spec 02, M4 event contract).
+
+    M4 scoping: the dashboard belongs to the chat conversation (seeded
+    with a known id, scoped at creation) — the in-graph tool only
+    accepts dashboards of the current conversation."""
+    conversation_id = str(uuid.uuid4())
+    seed_conversation(isolated_app, conversation_id)
     created_response = client.post(
         "/api/dashboards",
         json={
@@ -389,10 +417,12 @@ def test_update_dashboard_tool_emits_updated_dashboard_event(
                     "data": [{"label": "Jan", "value": 120}],
                 }
             ],
+            "conversation_id": conversation_id,
         },
     )
     assert created_response.status_code == 201, created_response.text
     created = created_response.json()
+    assert created["conversation_id"] == conversation_id
     scripted_chat(
         [
             [
@@ -415,7 +445,10 @@ def test_update_dashboard_tool_emits_updated_dashboard_event(
         ]
     )
 
-    response = client.post("/api/chat", json={"message": "Update the dashboard"})
+    response = client.post(
+        "/api/chat",
+        json={"conversation_id": conversation_id, "message": "Update the dashboard"},
+    )
     assert response.status_code == 200
 
     frames = parse_sse_frames(response.text)
@@ -428,6 +461,7 @@ def test_update_dashboard_tool_emits_updated_dashboard_event(
     assert event["action"] == "updated"
     view = event["dashboard"]
     assert view["id"] == created["id"]
+    assert view["conversation_id"] == conversation_id
     assert view["title"] == "Sales"  # title untouched by a widgets update
     assert [widget["title"] for widget in view["widgets"]] == ["Trend"]
 
@@ -435,10 +469,16 @@ def test_update_dashboard_tool_emits_updated_dashboard_event(
 def test_remove_widget_tool_emits_widget_removed_dashboard_event(
     client: TestClient,
     scripted_chat: Any,
+    isolated_app: Path,
 ) -> None:
     """Removing one widget through the graph relays the ``dashboard``
     SSE event with ``action: "widget_removed"``; the view carries the
-    remaining widget (spec 02, M4 event contract)."""
+    remaining widget (spec 02, M4 event contract).
+
+    M4 scoping: the dashboard belongs to the chat conversation, so the
+    in-graph tool accepts its id."""
+    conversation_id = str(uuid.uuid4())
+    seed_conversation(isolated_app, conversation_id)
     created_response = client.post(
         "/api/dashboards",
         json={
@@ -447,10 +487,12 @@ def test_remove_widget_tool_emits_widget_removed_dashboard_event(
                 {"type": "bar", "title": "First", "data": [{"value": 1}]},
                 {"type": "kpi", "title": "Second", "data": [{"value": 2}]},
             ],
+            "conversation_id": conversation_id,
         },
     )
     assert created_response.status_code == 201, created_response.text
     created = created_response.json()
+    assert created["conversation_id"] == conversation_id
     widget_ids = [widget["id"] for widget in created["widgets"]]
     scripted_chat(
         [
@@ -465,7 +507,13 @@ def test_remove_widget_tool_emits_widget_removed_dashboard_event(
         ]
     )
 
-    response = client.post("/api/chat", json={"message": "Remove the first widget"})
+    response = client.post(
+        "/api/chat",
+        json={
+            "conversation_id": conversation_id,
+            "message": "Remove the first widget",
+        },
+    )
     assert response.status_code == 200
 
     frames = parse_sse_frames(response.text)
@@ -478,7 +526,64 @@ def test_remove_widget_tool_emits_widget_removed_dashboard_event(
     assert event["action"] == "widget_removed"
     view = event["dashboard"]
     assert view["id"] == created["id"]
+    assert view["conversation_id"] == conversation_id
     assert [widget["id"] for widget in view["widgets"]] == [widget_ids[1]]
+
+
+def test_dashboard_created_in_one_conversation_is_invisible_in_another(
+    client: TestClient,
+    scripted_chat: Any,
+    isolated_app: Path,
+) -> None:
+    """The M4 bug fix end to end: a dashboard built in conversation A
+    does NOT leak into conversation B — B's scoped list is empty even
+    though the unscoped list still shows it (the legacy view stays
+    unchanged)."""
+    conversation_a = str(uuid.uuid4())
+    conversation_b = str(uuid.uuid4())
+    seed_conversation(isolated_app, conversation_a)
+    seed_conversation(isolated_app, conversation_b)
+    scripted_chat(
+        [
+            [
+                (
+                    "tool",
+                    "create_dashboard",
+                    {
+                        "title": "A only",
+                        "widgets": [
+                            {"type": "bar", "title": "A widget", "data": [{"value": 1}]}
+                        ],
+                    },
+                )
+            ],
+            [("text", "Built it.")],
+        ]
+    )
+
+    response_a = client.post(
+        "/api/chat",
+        json={"conversation_id": conversation_a, "message": "Build a dashboard"},
+    )
+    assert response_a.status_code == 200
+    frames_a = parse_sse_frames(response_a.text)
+    dashboard_frame = next(data for name, data in frames_a if name == "dashboard")
+    created_id = dashboard_frame["dashboard"]["id"]
+    assert dashboard_frame["dashboard"]["conversation_id"] == conversation_a
+
+    # Conversation B: its scoped list does NOT contain A's dashboard.
+    scoped_b = client.get(
+        "/api/dashboards", params={"conversation_id": conversation_b}
+    ).json()["dashboards"]
+    assert scoped_b == []
+    # A scoped view still sees its own dashboard; the unscoped list
+    # (legacy view) shows it too.
+    scoped_a = client.get(
+        "/api/dashboards", params={"conversation_id": conversation_a}
+    ).json()["dashboards"]
+    assert [item["id"] for item in scoped_a] == [created_id]
+    unscoped = client.get("/api/dashboards").json()["dashboards"]
+    assert [item["id"] for item in unscoped] == [created_id]
 
 
 def test_invalid_widget_tool_call_streams_error_result_without_dashboard_event(

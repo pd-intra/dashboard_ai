@@ -388,17 +388,28 @@ class WidgetView(BaseModel):
 
 
 class DashboardView(BaseModel):
-    """A dashboard with its widgets embedded (ordered by position)."""
+    """A dashboard with its widgets embedded (ordered by position).
+
+    ``conversation_id`` is the owning conversation (the chat thread id);
+    ``null`` for legacy rows created before the scoping change. Present
+    in every dashboard view (list, create/update responses and the SSE
+    ``dashboard`` event payload).
+    """
 
     id: str
     title: str
+    conversation_id: str | None = None
     widgets: list[WidgetView]
     created_at: datetime
     updated_at: datetime
 
 
 class DashboardListResponse(BaseModel):
-    """Result of ``GET /api/dashboards`` (newest activity first)."""
+    """Result of ``GET /api/dashboards`` (newest activity first).
+
+    With the optional ``conversation_id`` query parameter the list is
+    scoped to that conversation's dashboards only.
+    """
 
     dashboards: list[DashboardView]
 
@@ -580,11 +591,14 @@ class DashboardCreate(BaseModel):
 
     ``widgets`` carries the widget input specs (no ids); the server
     assigns ids and positions. Invalid widgets fail with per-widget
-    reasons in the 422 detail.
+    reasons in the 422 detail. ``conversation_id`` optionally scopes the
+    new dashboard to a conversation (blank normalized to ``None``: an
+    unscoped/legacy dashboard).
     """
 
     title: str
     widgets: list[WidgetSpec]
+    conversation_id: str | None = None
 
     @field_validator("title")
     @classmethod
@@ -597,6 +611,15 @@ class DashboardCreate(BaseModel):
     def widgets_valid(cls, value: Any) -> list[WidgetSpec]:
         """Full frozen validation with per-widget reasons."""
         return validate_widget_inputs(value)
+
+    @field_validator("conversation_id")
+    @classmethod
+    def conversation_id_normalized(cls, value: str | None) -> str | None:
+        """Treat a blank id as ``None`` (unscoped dashboard)."""
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
 
 
 class DashboardUpdate(BaseModel):

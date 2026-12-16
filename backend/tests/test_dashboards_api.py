@@ -20,6 +20,14 @@ Covers the frozen REST contract of ``/api/dashboards``:
 Rows are seeded through the patched ``app.db.session_factory`` (service
 level) or the REST API itself; the ordering test pins distinct
 ``updated_at`` values so the list order is wall-clock independent.
+
+Conversation scoping (M4 bug fix): every view carries
+``conversation_id`` (``null`` for legacy rows); ``GET`` accepts an
+optional ``conversation_id`` filter (only that conversation's
+dashboards — legacy rows excluded); ``POST`` accepts an optional
+``conversation_id`` (blank normalized to ``null``). The startup
+migration test pins the lightweight ``init_db`` upgrade of an
+old-schema ``dashboards`` table.
 """
 
 import json
@@ -35,8 +43,9 @@ from app.db import init_db
 from app.models import Dashboard, utcnow
 from app.services import dashboards as dashboard_service
 from fastapi.testclient import TestClient
+from helpers import seed_conversation
 
-VIEW_KEYS = {"id", "title", "widgets", "created_at", "updated_at"}
+VIEW_KEYS = {"id", "title", "conversation_id", "widgets", "created_at", "updated_at"}
 WIDGET_KEYS = {"id", "type", "title", "data", "config"}
 
 # A minimal valid widget input (no id: the server assigns it).
@@ -108,12 +117,20 @@ def _create_via_api(
     client: TestClient,
     title: str = "Sales",
     widgets: list[dict[str, Any]] | None = None,
+    conversation_id: str | None = None,
 ) -> dict[str, Any]:
-    """POST a dashboard through the API; returns the view."""
-    response = client.post(
-        "/api/dashboards",
-        json={"title": title, "widgets": widgets if widgets is not None else [WIDGET]},
-    )
+    """POST a dashboard through the API; returns the view.
+
+    ``conversation_id`` (when given) scopes the dashboard to that
+    conversation; absent keeps the request unscoped (legacy row).
+    """
+    body: dict[str, Any] = {
+        "title": title,
+        "widgets": widgets if widgets is not None else [WIDGET],
+    }
+    if conversation_id is not None:
+        body["conversation_id"] = conversation_id
+    response = client.post("/api/dashboards", json=body)
     assert response.status_code == 201, response.text
     view: dict[str, Any] = response.json()
     return view
@@ -177,6 +194,7 @@ def test_create_returns_201_with_server_assigned_widget_ids(
     view = response.json()
     assert set(view) == VIEW_KEYS
     assert view["title"] == "Sales dashboard"  # trimmed
+    assert view["conversation_id"] is None  # unscoped: no conversation given
     uuid.UUID(view["id"])  # server-assigned dashboard id
     assert [widget["title"] for widget in view["widgets"]] == [
         "Sales per month",
@@ -368,6 +386,135 @@ def test_create_accepts_500_data_items(client: TestClient) -> None:
 
     assert response.status_code == 201
     assert len(response.json()["widgets"][0]["data"]) == 500
+
+
+# --- Conversation scoping (M4 bug fix) ------------------------------------------
+
+
+def test_create_echoes_the_conversation_id(
+    client: TestClient, isolated_app: Path
+) -> None:
+    """POST with ``conversation_id`` echoes it in the view and persists
+    it on the row (the dashboard belongs to that conversation)."""
+    conversation_id = str(uuid.uuid4())
+    seed_conversation(isolated_app, conversation_id)
+
+    response = client.post(
+        "/api/dashboards",
+        json={
+            "title": "Scoped",
+            "widgets": [WIDGET],
+            "conversation_id": conversation_id,
+        },
+    )
+
+    assert response.status_code == 201, response.text
+    view = response.json()
+    assert view["conversation_id"] == conversation_id
+    listing = client.get("/api/dashboards").json()["dashboards"]
+    assert [item["conversation_id"] for item in listing] == [conversation_id]
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"], ids=["empty", "spaces", "tab"])
+def test_create_blank_conversation_id_is_unscoped(
+    client: TestClient, isolated_app: Path, blank: str
+) -> None:
+    """A blank ``conversation_id`` normalizes to ``null`` (same pattern
+    as ``ChatRequest.conversation_id``): the dashboard is unscoped."""
+    response = client.post(
+        "/api/dashboards",
+        json={"title": "T", "widgets": [WIDGET], "conversation_id": blank},
+    )
+
+    assert response.status_code == 201, response.text
+    assert response.json()["conversation_id"] is None
+
+
+def _scoped_fixture(client: TestClient, isolated_app: Path) -> dict[str, Any]:
+    """Seed two conversations and three dashboards (A-scoped, B-scoped,
+    legacy); return the ids for the filter assertions."""
+    conversation_a = str(uuid.uuid4())
+    conversation_b = str(uuid.uuid4())
+    seed_conversation(isolated_app, conversation_a)
+    seed_conversation(isolated_app, conversation_b)
+    dashboard_a = _create_via_api(client, "A", conversation_id=conversation_a)
+    dashboard_b = _create_via_api(client, "B", conversation_id=conversation_b)
+    legacy = _create_via_api(client, "Legacy")  # unscoped: no conversation_id
+    return {
+        "a": conversation_a,
+        "b": conversation_b,
+        "dashboard_a": dashboard_a["id"],
+        "dashboard_b": dashboard_b["id"],
+        "legacy": legacy["id"],
+    }
+
+
+def test_list_scoped_to_a_conversation_excludes_others(
+    client: TestClient, isolated_app: Path
+) -> None:
+    """``GET ?conversation_id=<id>`` returns ONLY that conversation's
+    dashboards: another conversation's dashboards and legacy (NULL)
+    rows are excluded."""
+    ids = _scoped_fixture(client, isolated_app)
+
+    response = client.get("/api/dashboards", params={"conversation_id": ids["a"]})
+
+    assert response.status_code == 200
+    items = response.json()["dashboards"]
+    assert [item["id"] for item in items] == [ids["dashboard_a"]]
+    assert items[0]["conversation_id"] == ids["a"]
+
+
+def test_list_unscoped_includes_legacy_and_all_conversations(
+    client: TestClient, isolated_app: Path
+) -> None:
+    """Without the parameter every dashboard is listed (unchanged
+    default): both conversations' rows and the legacy NULL row."""
+    ids = _scoped_fixture(client, isolated_app)
+
+    response = client.get("/api/dashboards")
+
+    assert response.status_code == 200
+    listed = {
+        item["id"]: item["conversation_id"] for item in response.json()["dashboards"]
+    }
+    assert listed == {
+        ids["dashboard_a"]: ids["a"],
+        ids["dashboard_b"]: ids["b"],
+        ids["legacy"]: None,
+    }
+
+
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["absent", "empty", "blank"])
+def test_list_absent_or_blank_filter_returns_all(
+    client: TestClient, isolated_app: Path, value: str | None
+) -> None:
+    """An absent, empty or whitespace-only ``conversation_id`` filter
+    lists all dashboards (blank normalizes to no filter)."""
+    ids = _scoped_fixture(client, isolated_app)
+    params = {} if value is None else {"conversation_id": value}
+
+    response = client.get("/api/dashboards", params=params)
+
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()["dashboards"]} == {
+        ids["dashboard_a"],
+        ids["dashboard_b"],
+        ids["legacy"],
+    }
+
+
+def test_list_scoped_to_unknown_conversation_is_empty(
+    client: TestClient, isolated_app: Path
+) -> None:
+    """A filter for a conversation without dashboards (even an id that
+    does not exist) is an empty list — never an error, never a leak."""
+    _scoped_fixture(client, isolated_app)
+
+    response = client.get("/api/dashboards", params={"conversation_id": "no-such-conv"})
+
+    assert response.status_code == 200
+    assert response.json() == {"dashboards": []}
 
 
 # Raw ``NaN``/``Infinity`` tokens (accepted by Python's ``json``) reach the
@@ -621,3 +768,74 @@ async def test_service_remove_widget_renumbers_positions() -> None:
 
     assert [widget.title for widget in updated.widgets] == ["First", "Third"]
     assert [widget.position for widget in updated.widgets] == [0, 1]
+
+
+# --- Startup migration (lightweight, idempotent) ---------------------------------
+
+
+async def test_init_db_migrates_old_dashboard_schema(isolated_app: Path) -> None:
+    """A database created before the scoping change has an old
+    ``dashboards`` table without ``conversation_id``: ``init_db`` adds
+    the column and its index in place (no table rebuild), and the
+    existing rows survive with ``NULL`` (legacy). A second run is a
+    no-op (idempotent)."""
+    isolated_app.mkdir(parents=True, exist_ok=True)
+    # Old-schema table + one legacy row, created with raw SQL (the ORM
+    # column does not exist in this database yet).
+    connection = sqlite3.connect(_db_path(isolated_app))
+    try:
+        connection.execute(
+            "CREATE TABLE dashboards ("
+            "id VARCHAR(36) NOT NULL, "
+            "title VARCHAR(200) NOT NULL, "
+            "created_at DATETIME, "
+            "updated_at DATETIME, "
+            "PRIMARY KEY (id))"
+        )
+        connection.execute(
+            "INSERT INTO dashboards (id, title, created_at, updated_at) "
+            "VALUES ('legacy-1', 'Legacy dashboard', '2026-01-01 00:00:00', "
+            "'2026-01-01 00:00:00')"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    await init_db()
+
+    # The column and its index exist; the legacy row survived with NULL.
+    connection = sqlite3.connect(_db_path(isolated_app))
+    try:
+        columns = {
+            row[1]: row[2]
+            for row in connection.execute("PRAGMA table_info(dashboards)")
+        }
+        assert "conversation_id" in columns
+        assert columns["conversation_id"] == "VARCHAR(36)"
+        index_names = {
+            row[1] for row in connection.execute("PRAGMA index_list(dashboards)")
+        }
+        assert "ix_dashboards_conversation_id" in index_names
+        rows = connection.execute(
+            "SELECT id, conversation_id FROM dashboards"
+        ).fetchall()
+        assert rows == [("legacy-1", None)]
+    finally:
+        connection.close()
+
+    # Idempotent: a second init_db run changes nothing and does not fail.
+    await init_db()
+
+    # The migrated table is fully usable: scoped creates work (the
+    # ALTER TABLE column carries no physical FK — accepted for the MVP)
+    # and legacy rows read back with ``conversation_id`` null.
+    specs = schemas.validate_widget_inputs([WIDGET])
+    dashboard = await dashboard_service.create_dashboard(
+        "Scoped", specs, conversation_id="conv-x"
+    )
+    assert dashboard_service.to_view(dashboard).conversation_id == "conv-x"
+    listing = await dashboard_service.list_dashboards()
+    assert {row.id for row in listing} == {dashboard.id, "legacy-1"}
+    legacy_row = await dashboard_service.get_dashboard("legacy-1")
+    assert legacy_row is not None
+    assert dashboard_service.to_view(legacy_row).conversation_id is None

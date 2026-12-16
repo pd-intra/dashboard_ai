@@ -169,6 +169,36 @@ describe("findWidgetError (frozen rendering defaults)", () => {
       ),
     ).toBe('no numeric values for "label".');
   });
+
+  it.each(["bar", "line", "area"] as const)(
+    "accepts a %s chart once any row carries a numeric value",
+    (type) => {
+      expect(findWidgetError(makeWidget({ type }))).toBeNull();
+    },
+  );
+
+  it.each(["bar", "line", "area"] as const)(
+    "reports a %s chart without numeric values on the y key",
+    (type) => {
+      // Shared magnitudes check (spec 02): no numeric value on the resolved
+      // y key means nothing to plot — the error card, never a blank chart.
+      expect(
+        findWidgetError(
+          makeWidget({ type, data: [{ label: "Jan", value: "lots" }] }),
+        ),
+      ).toBe('no numeric values for "label".');
+      // The explicit yKey is honoured: it points at a text key here.
+      expect(
+        findWidgetError(
+          makeWidget({
+            type,
+            data: [{ label: "Jan", value: 1 }],
+            config: { yKey: "label" },
+          }),
+        ),
+      ).toBe('no numeric values for "label".');
+    },
+  );
 });
 
 describe("WidgetChart — card chrome", () => {
@@ -310,9 +340,9 @@ describe("WidgetChart — semantic mismatch error cards", () => {
   });
 
   it("renders an error card for a pie without numeric values", () => {
-    // The resolvePie helper is the single source of truth: the frozen
-    // magnitudes check applies at render time too, so this widget shows
-    // the alert card instead of an empty pie (spec 02).
+    // The shared resolveChartKeys helper is the single source of truth: the
+    // frozen magnitudes check applies at render time too, so this widget
+    // shows the alert card instead of an empty chart (spec 02).
     const widget = makeWidget({
       type: "pie",
       data: [{ label: "Jan", value: "lots" }],
@@ -325,21 +355,47 @@ describe("WidgetChart — semantic mismatch error cards", () => {
     expect(screen.queryByTestId("PieChart")).not.toBeInTheDocument();
   });
 
-  it("keeps findWidgetError and the render path in agreement for a magnitude-less pie", () => {
-    // Guards the single-source-of-truth property: the alert-card reason
-    // rendered by WidgetChart is exactly findWidgetError's reason.
-    const widget = makeWidget({
-      type: "pie",
-      data: [{ label: "Jan", value: "lots" }],
-    });
-    render(<WidgetChart widget={widget} />);
+  it.each(["bar", "line", "area"] as const)(
+    "renders an error card for a %s chart without numeric values",
+    (type) => {
+      // Same frozen check as the pie: the alert card replaces the chart
+      // (spec 02 §Widget contract — never a crash, never a blank chart).
+      const chartStubs: Record<"bar" | "line" | "area", string> = {
+        bar: "BarChart",
+        line: "LineChart",
+        area: "AreaChart",
+      };
+      render(
+        <WidgetChart
+          widget={makeWidget({ type, data: [{ label: "Jan", value: "lots" }] })}
+        />,
+      );
 
-    const reason = findWidgetError(widget);
-    expect(reason).toBe('no numeric values for "label".');
-    expect(screen.getByRole("alert").textContent).toContain(
-      `Invalid widget: ${reason}`,
-    );
-  });
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        'Invalid widget: no numeric values for "label".',
+      );
+      expect(screen.queryByTestId(chartStubs[type])).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(["bar", "line", "area", "pie"] as const)(
+    "keeps findWidgetError and the render path in agreement for a magnitude-less %s chart",
+    (type) => {
+      // Guards the single-source-of-truth property: the alert-card reason
+      // rendered by WidgetChart is exactly findWidgetError's reason.
+      const widget = makeWidget({
+        type,
+        data: [{ label: "Jan", value: "lots" }],
+      });
+      render(<WidgetChart widget={widget} />);
+
+      const reason = findWidgetError(widget);
+      expect(reason).toBe('no numeric values for "label".');
+      expect(screen.getByRole("alert").textContent).toContain(
+        `Invalid widget: ${reason}`,
+      );
+    },
+  );
 
   it("keeps rendering sibling widgets when one widget is invalid", () => {
     // Spec 02: one broken widget must never break the dashboard grid.

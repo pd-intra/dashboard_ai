@@ -30,6 +30,13 @@ dashboards**: interactive charts generated on demand, displayed side by side wit
 | `update_dashboard(dashboard_id, widgets)` | Update an existing dashboard |
 | `remove_widget(dashboard_id, widget_id)` | Remove a widget |
 
+Dashboards are **scoped to the conversation** that created them (`thread_id`):
+the dashboard tools tie every write to the current conversation (and only see
+their own conversation's dashboards), the SSE `dashboard` events carry the
+`conversation_id`, and the `/chat` dashboard panel lists only the selected
+conversation's dashboards ("New chat" starts an empty panel). Dashboards
+created before this scoping (no conversation) are never shown again.
+
 ## Widget contract (critical)
 
 The agent **never** renders HTML/JS: it emits JSON specs validated by the backend
@@ -47,6 +54,13 @@ The agent **never** renders HTML/JS: it emits JSON specs validated by the backen
 - A dashboard = ordered widget list + simple grid layout.
 - Invalid widget ⇒ visible error on the frontend, no crash; the agent receives the
   failure reason as a tool result and can correct it.
+- Charts need magnitudes: a `pie` — and likewise `bar|line|area` — with no
+  numeric value on the resolved `yKey` renders an isolated error card
+  "Invalid widget: no numeric values for \"<yKey>\"." (never a crash, never a
+  blank chart).
+- A `pie` ignores `config.color`: slices use the built-in palette (one color
+  per data row). `config.color` applies to single-series charts only
+  (`bar`, `line`, `area`).
 
 ## Frontend rendering
 

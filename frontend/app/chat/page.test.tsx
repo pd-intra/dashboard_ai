@@ -3,8 +3,10 @@
  * model name from GET /api/settings/llm, LLM settings gear + modal + saved
  * notice), sidebar/ChatPanel wiring, the M3 roadmap criterion
  * "conversation restored after refresh" (localStorage selection), and the
- * M4 dashboards column (side-by-side layout, SSE dashboard event merged
- * into the grid, rename/delete wiring).
+ * M4 dashboards column (side-by-side layout, conversation-scoped panel —
+ * swapping conversations clears it, a new chat fetches nothing — SSE
+ * dashboard events merged into the grid after the meta adoption,
+ * rename/delete wiring).
  *
  * lib/api and lib/sse are mocked: no real network is ever touched. Real
  * timers (like app/page.test.tsx): the deferred mount work settles via
@@ -152,6 +154,7 @@ function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
   return {
     id: "dash-1",
     title: "Sales dashboard",
+    conversation_id: "conv-1",
     widgets: [
       {
         id: "widget-1",
@@ -395,7 +398,9 @@ describe("/chat — dashboards column (M4)", () => {
     ).toBeInTheDocument();
   });
 
-  it("loads the dashboard list on mount and renders the selected dashboard", async () => {
+  it("loads the conversation's dashboards and renders the selected dashboard", async () => {
+    // The panel is scoped: the fetch fires once the selection settles.
+    window.localStorage.setItem(STORAGE_KEY, "conv-1");
     const dashboard = makeDashboard();
     listDashboardsMock.mockResolvedValue([dashboard]);
     render(<ChatPage />);
@@ -424,11 +429,75 @@ describe("/chat — dashboards column (M4)", () => {
     expect(
       await screen.findByRole("heading", { name: /Ops dashboard/ }),
     ).toBeInTheDocument();
-    expect(listDashboardsMock).toHaveBeenCalledTimes(1); // Mount fetch only.
+    // New chat: no mount fetch; the single scoped fetch fires once the
+    // `meta` adoption settles, and the SSE event is replayed into it.
+    expect(listDashboardsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("swaps the dashboard panel when the conversation changes (M4)", async () => {
+    listConversationsMock.mockResolvedValue([
+      makeConversation({ id: "conv-1", title: "Quarterly revenue" }),
+      makeConversation({ id: "conv-2", title: "Headcount" }),
+    ]);
+    fetchConversationMock.mockImplementation((id: string) =>
+      Promise.resolve(
+        makeConversationDetail({
+          id,
+          title: id === "conv-1" ? "Quarterly revenue" : "Headcount",
+        }),
+      ),
+    );
+    // Only conv-1 has a dashboard (frozen contract: scoped query).
+    listDashboardsMock.mockImplementation((conversationId?: string) =>
+      Promise.resolve(
+        conversationId === "conv-1" ? [makeDashboard()] : [],
+      ),
+    );
+    render(<ChatPage />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Quarterly revenue/ }),
+    );
+    expect(
+      await screen.findByRole("heading", { name: /Sales dashboard/ }),
+    ).toBeInTheDocument();
+
+    // Switching conversations drops the previous panel immediately…
+    fireEvent.click(screen.getByRole("button", { name: /Headcount/ }));
+    expect(
+      screen.queryByRole("heading", { name: /Sales dashboard/ }),
+    ).not.toBeInTheDocument();
+    // …and the new scope stays empty (no dashboard lingers).
+    expect(
+      await screen.findByText(
+        "No dashboards yet — ask the agent to build one.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("clears the dashboard panel when starting a new chat (M4)", async () => {
+    window.localStorage.setItem(STORAGE_KEY, "conv-1");
+    listDashboardsMock.mockResolvedValue([makeDashboard()]);
+    render(<ChatPage />);
+
+    await screen.findByRole("heading", { name: /Sales dashboard/ });
+    fireEvent.click(screen.getByRole("button", { name: "+ New chat" }));
+
+    // The panel empties and the new chat fetches nothing.
+    expect(
+      await screen.findByText(
+        "No dashboards yet — ask the agent to build one.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /Sales dashboard/ }),
+    ).not.toBeInTheDocument();
+    expect(listDashboardsMock).toHaveBeenCalledTimes(1); // conv-1 only.
   });
 
   it("wires the grid delete button to the delete API after confirmation", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true);
+    window.localStorage.setItem(STORAGE_KEY, "conv-1");
     const dashboard = makeDashboard();
     listDashboardsMock.mockResolvedValue([dashboard]);
     render(<ChatPage />);
@@ -446,6 +515,7 @@ describe("/chat — dashboards column (M4)", () => {
   });
 
   it("wires the grid rename button to the update API", async () => {
+    window.localStorage.setItem(STORAGE_KEY, "conv-1");
     const dashboard = makeDashboard();
     listDashboardsMock.mockResolvedValue([dashboard]);
     updateDashboardMock.mockResolvedValue(
@@ -470,6 +540,7 @@ describe("/chat — dashboards column (M4)", () => {
   });
 
   it("surfaces a dashboard list failure in the column", async () => {
+    window.localStorage.setItem(STORAGE_KEY, "conv-1");
     listDashboardsMock.mockRejectedValue(new Error("Backend unavailable"));
     render(<ChatPage />);
 

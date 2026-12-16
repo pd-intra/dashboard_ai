@@ -25,6 +25,15 @@ While a tool runs inside the graph, it emits ``tool_call`` /
 events (the full frozen view) — through the LangGraph custom stream
 writer (relayed as SSE events by ``app/api/chat.py``). Outside a graph
 run the writer is unavailable; the emission is then silently skipped.
+
+The dashboard tools are conversation-scoped: inside a graph run the
+current conversation id (the ``thread_id`` of the run config) ties a
+created dashboard to its conversation, and ``update_dashboard`` /
+``remove_widget`` only accept dashboards of that conversation (a
+foreign id fails with the same "dashboard not found" payload — no
+existence leak). Outside a graph run (direct invocation in tests) no
+conversation id is available: creation stays unscoped and the scoped
+tools keep their unscoped behavior.
 """
 
 import json
@@ -34,7 +43,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from langchain_core.tools import tool
-from langgraph.config import get_stream_writer
+from langgraph.config import get_config, get_stream_writer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
@@ -77,6 +86,23 @@ def _emit(event: dict[str, Any]) -> None:
     except KeyError:
         return
     writer(event)
+
+
+def _current_conversation_id() -> str | None:
+    """The current conversation id (graph ``thread_id``), or ``None``.
+
+    ``get_config`` raises ``RuntimeError`` outside a graph execution (e.g.
+    a direct tool call in a unit test); any failure degrades to ``None``
+    — same defensive spirit as :func:`_emit`. ``None`` means unscoped:
+    ``create_dashboard`` then persists a legacy row and the scoped tools
+    keep their unscoped behavior.
+    """
+    try:
+        config = get_config()
+    except Exception:
+        return None
+    thread_id = (config.get("configurable") or {}).get("thread_id")
+    return thread_id if isinstance(thread_id, str) and thread_id else None
 
 
 def _query_tokens(query: str) -> list[str]:
@@ -448,6 +474,9 @@ async def create_dashboard(title: str, widgets: list[dict[str, Any]]) -> str:
 
     Returns a JSON object ``{"dashboard": <view>}`` on success, or
     ``{"error": "<reasons>"}`` (per-widget reasons joined) on failure.
+
+    The dashboard is tied to the current conversation automatically
+    (its view carries the ``conversation_id``).
     """
     _emit({"type": "tool_call", "name": "create_dashboard"})
     try:
@@ -459,7 +488,9 @@ async def create_dashboard(title: str, widgets: list[dict[str, Any]]) -> str:
     except ValueError as exc:
         return _tool_failure("create_dashboard", str(exc))
     try:
-        dashboard = await dashboard_service.create_dashboard(dashboard_title, specs)
+        dashboard = await dashboard_service.create_dashboard(
+            dashboard_title, specs, conversation_id=_current_conversation_id()
+        )
     except Exception:
         logger.exception("create_dashboard tool failed")
         return _tool_failure("create_dashboard", "could not create the dashboard")
@@ -491,6 +522,10 @@ async def update_dashboard(dashboard_id: str, widgets: list[dict[str, Any]]) -> 
 
     Returns a JSON object ``{"dashboard": <view>}`` on success, or
     ``{"error": "<reason>"}`` (invalid widgets, unknown dashboard id).
+
+    Inside a graph run the dashboard must belong to the current
+    conversation: a foreign id fails with the same "dashboard not
+    found" payload as an unknown one (no existence leak).
     """
     _emit({"type": "tool_call", "name": "update_dashboard"})
     try:
@@ -498,7 +533,9 @@ async def update_dashboard(dashboard_id: str, widgets: list[dict[str, Any]]) -> 
     except ValueError as exc:
         return _tool_failure("update_dashboard", str(exc))
     try:
-        dashboard = await dashboard_service.update_dashboard(dashboard_id, None, specs)
+        dashboard = await dashboard_service.update_dashboard(
+            dashboard_id, None, specs, conversation_id=_current_conversation_id()
+        )
     except HTTPException as exc:
         return _tool_failure("update_dashboard", str(exc.detail))
     except Exception:
@@ -530,10 +567,16 @@ async def remove_widget(dashboard_id: str, widget_id: str) -> str:
 
     Returns a JSON object ``{"dashboard": <view>}`` on success, or
     ``{"error": "<reason>"}`` (unknown dashboard or widget id).
+
+    Inside a graph run the dashboard must belong to the current
+    conversation: a foreign id fails with the same "dashboard not
+    found" payload as an unknown one (no existence leak).
     """
     _emit({"type": "tool_call", "name": "remove_widget"})
     try:
-        dashboard = await dashboard_service.remove_widget(dashboard_id, widget_id)
+        dashboard = await dashboard_service.remove_widget(
+            dashboard_id, widget_id, conversation_id=_current_conversation_id()
+        )
     except HTTPException as exc:
         return _tool_failure("remove_widget", str(exc.detail))
     except Exception:

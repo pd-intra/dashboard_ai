@@ -252,11 +252,22 @@ export async function fetchConversation(
 }
 
 /**
- * Lists all dashboards with their widgets embedded, newest activity first
- * (GET /api/dashboards).
+ * Lists dashboards with their widgets embedded, newest activity first
+ * (GET /api/dashboards). When `conversationId` is given, the server filters
+ * to that conversation's dashboards (frozen contract: legacy rows without a
+ * conversation are excluded by a scoped query); without it, all dashboards
+ * are returned.
  */
-export async function listDashboards(): Promise<Dashboard[]> {
-  const data = await request("/api/dashboards", dashboardListResponseSchema);
+export async function listDashboards(
+  conversationId?: string,
+): Promise<Dashboard[]> {
+  const query = conversationId
+    ? `?conversation_id=${encodeURIComponent(conversationId)}`
+    : "";
+  const data = await request(
+    `/api/dashboards${query}`,
+    dashboardListResponseSchema,
+  );
   return data.dashboards;
 }
 

@@ -12,6 +12,7 @@ import random
 import sqlite3
 import time
 from collections.abc import Callable, Iterable, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -64,6 +65,30 @@ def fake_query_embedder(seed: int = 7) -> Callable[[str], Any]:
         return fake.embed_query(text)
 
     return embed
+
+
+def seed_conversation(
+    data_dir: Path, conversation_id: str, title: str = "Seeded"
+) -> None:
+    """Insert a ``conversations`` row directly into the temporary database.
+
+    Conversations are normally created by chat runs only; the scoped
+    dashboard tests need a conversation id with a KNOWN value before any
+    request runs (foreign-key target of ``dashboards.conversation_id``).
+    Timestamps use SQLAlchemy's SQLite storage format (space separator)
+    so later ORM reads parse them.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None).isoformat(sep=" ")
+    connection = sqlite3.connect(data_dir / "app.db")
+    try:
+        connection.execute(
+            "INSERT INTO conversations (id, title, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (conversation_id, title, now, now),
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def make_text_pdf(text: str) -> bytes:

@@ -732,6 +732,7 @@ describe("useChat — dashboard event forwarding (M4)", () => {
     return {
       id: "dash-1",
       title: "Sales dashboard",
+      conversation_id: "conv-1",
       widgets: [
         {
           id: "widget-1",

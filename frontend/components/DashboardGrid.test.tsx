@@ -84,6 +84,7 @@ function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
   return {
     id: "dash-1",
     title: "Sales dashboard",
+    conversation_id: "conv-1",
     widgets: [makeWidget()],
     created_at: CREATED_AT,
     updated_at: UPDATED_AT,

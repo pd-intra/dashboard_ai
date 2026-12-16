@@ -17,7 +17,7 @@ validation, not in pytest.
 import asyncio
 import json
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -102,10 +102,10 @@ class FakeChatModel:
 def isolated_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Redirect settings and the database to a per-test temporary location.
 
-    Yields the temporary data directory. The engine is disposed through the
-    TestClient lifespan shutdown (it calls ``engine.dispose()`` on the
-    patched module attribute), so tests that use the ``client`` fixture
-    clean up fully.
+    Yields the temporary data directory. Tests that use the ``client``
+    fixture get full engine disposal through the TestClient lifespan
+    shutdown; the autouse ``dispose_db_engine`` fixture covers the rest
+    (see its docstring).
     """
     data_dir = tmp_path / "data"
     monkeypatch.setattr(settings, "data_dir", data_dir)
@@ -127,6 +127,27 @@ def isolated_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
     monkeypatch.setattr(document_service, "session_factory", session_factory)
 
     yield data_dir
+
+
+@pytest.fixture(autouse=True)
+async def dispose_db_engine(isolated_app: Path) -> AsyncIterator[None]:
+    """Dispose the per-test engine at teardown.
+
+    ``isolated_app`` only guarantees disposal through the TestClient
+    lifespan shutdown (tests using the ``client`` fixture). Without it the
+    engine — and the aiosqlite worker threads behind its pooled connections
+    — outlives the test's event loop: when the objects are garbage-collected
+    afterwards the worker threads crash with ``RuntimeError: Event loop is
+    closed`` (surfacing as ``PytestUnhandledThreadExceptionWarning``).
+    Disposing here closes every connection while the test's loop is still
+    alive, for every test regardless of whether it uses ``client``.
+
+    Depends on ``isolated_app`` so it is set up afterwards (torn down
+    before it): ``app_db.engine`` is still the patched test engine at this
+    point, never the production one.
+    """
+    yield
+    await app_db.engine.dispose()
 
 
 @pytest.fixture(autouse=True)

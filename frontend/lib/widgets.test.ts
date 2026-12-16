@@ -39,6 +39,7 @@ function dashboard(overrides: Record<string, unknown> = {}): Record<string, unkn
   return {
     id: "dash-1",
     title: "Sales dashboard",
+    conversation_id: "conv-1",
     widgets: [widget()],
     created_at: "2026-01-15T12:30:00.000Z",
     updated_at: "2026-01-15T12:31:00.000Z",
@@ -242,7 +243,7 @@ describe("dashboardSchema (ordered widget list)", () => {
     ).toBe(true);
   });
 
-  it.each(["id", "title", "widgets", "created_at", "updated_at"])(
+  it.each(["id", "title", "conversation_id", "widgets", "created_at", "updated_at"])(
     "rejects a dashboard missing %s",
     (field) => {
       const payload = dashboard();
@@ -250,6 +251,15 @@ describe("dashboardSchema (ordered widget list)", () => {
       expect(dashboardSchema.safeParse(payload).success).toBe(false);
     },
   );
+
+  it("accepts a legacy dashboard without a conversation (null)", () => {
+    // Legacy rows predate conversation ownership: they still parse (the
+    // wire contract emits the key with null), a scoped fetch never returns
+    // them and the panel ignores them.
+    expect(
+      dashboardSchema.safeParse(dashboard({ conversation_id: null })).success,
+    ).toBe(true);
+  });
 
   it("rejects a dashboard whose widgets are not widgets (id missing)", () => {
     expect(
