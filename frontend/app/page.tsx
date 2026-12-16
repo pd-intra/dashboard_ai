@@ -62,6 +62,18 @@ export default function Home() {
     };
   }, []);
 
+  // Auto-dismiss the saved notice after ~4 s (M5 polish). The cleanup clears
+  // the timer whenever the notice changes (re-save restarts it) or the
+  // component unmounts, so no state is ever set after unmount. Reopening
+  // the settings modal still clears it manually (openSettingsModal).
+  useEffect(() => {
+    if (settingsNotice === null) {
+      return;
+    }
+    const timer = setTimeout(() => setSettingsNotice(null), 4_000);
+    return () => clearTimeout(timer);
+  }, [settingsNotice]);
+
   // If a document is deleted while its detail modal is open, close it.
   const handleDelete = async (id: string) => {
     const message = await removeDocument(id);

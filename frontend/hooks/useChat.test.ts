@@ -23,12 +23,13 @@ import {
 import { useChat } from "@/hooks/useChat";
 import { ApiError, fetchConversation, listConversations } from "@/lib/api";
 import { streamChat, type ChatStreamCallbacks } from "@/lib/sse";
-import type {
-  ChatMessage,
-  Conversation,
-  ConversationDetail,
-} from "@/lib/chatTypes";
-import type { Dashboard } from "@/lib/widgets";
+import {
+  makeChatMessage,
+  makeConversation,
+  makeConversationDetail,
+  makeDashboard,
+} from "@/test/fixtures";
+import type { ConversationDetail } from "@/lib/chatTypes";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -53,39 +54,6 @@ const streamChatMock = vi.mocked(streamChat);
 
 /** localStorage key of the selected conversation (production constant). */
 const STORAGE_KEY = "dashboard_ai:selected_conversation_id";
-
-/** Frozen conversation shape (fixtures.ts only covers documents). */
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-
-function makeConversation(overrides: Partial<Conversation> = {}): Conversation {
-  return {
-    id: "conv-1",
-    title: "Quarterly revenue",
-    created_at: CREATED_AT,
-    updated_at: CREATED_AT,
-    ...overrides,
-  };
-}
-
-function makeConversationDetail(
-  overrides: Partial<ConversationDetail> = {},
-): ConversationDetail {
-  const { messages, ...conversationOverrides } = overrides;
-  return {
-    ...makeConversation(conversationOverrides),
-    messages: messages ?? [],
-  };
-}
-
-function makeChatMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
-  return {
-    id: "msg-1",
-    role: "user",
-    content: "What is the total revenue?",
-    created_at: CREATED_AT,
-    ...overrides,
-  };
-}
 
 /**
  * Runs the fake timers and flushes the chained microtasks of the stream
@@ -727,27 +695,6 @@ describe("useChat — abort semantics", () => {
 });
 
 describe("useChat — dashboard event forwarding (M4)", () => {
-  /** Frozen dashboard row for the SSE `dashboard` event (spec 02 §M4). */
-  function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
-    return {
-      id: "dash-1",
-      title: "Sales dashboard",
-      conversation_id: "conv-1",
-      widgets: [
-        {
-          id: "widget-1",
-          type: "bar",
-          title: "Sales per month",
-          data: [{ label: "Jan", value: 120 }],
-          config: null,
-        },
-      ],
-      created_at: CREATED_AT,
-      updated_at: CREATED_AT,
-      ...overrides,
-    };
-  }
-
   it("forwards every validated dashboard event to the onDashboard option", async () => {
     const event1 = {
       action: "created" as const,

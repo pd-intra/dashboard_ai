@@ -3,7 +3,9 @@
 /**
  * MarkdownMessage — renders an assistant message as markdown (spec 02
  * §Frontend rendering, M3bis). Built on `react-markdown` + `remark-gfm`
- * (GitHub-flavored markdown: tables, strikethrough, task lists, autolinks).
+ * (GitHub-flavored markdown: tables, strikethrough, task lists, autolinks)
+ * + `remark-breaks` (a single newline inside a paragraph renders as `<br>` —
+ * chat-style line breaks, user decision 2026-12-16).
  *
  * Safety: react-markdown never uses `dangerouslySetInnerHTML` and no
  * `rehype-raw` plugin is loaded, so raw HTML in model output is rendered as
@@ -17,6 +19,7 @@
  */
 
 import ReactMarkdown, { type Components } from "react-markdown";
+import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 
 /**
@@ -110,11 +113,16 @@ interface MarkdownMessageProps {
  * Renders `content` as markdown. Incomplete markdown mid-stream (e.g. an
  * unclosed fenced code block) is tolerated by react-markdown: it renders what
  * is parseable so far and never throws, so streaming deltas stay safe.
+ * `remark-breaks` is a pure mdast transform (soft line breaks become `Break`
+ * nodes), so partial input stays streaming-safe as well.
  */
 export default function MarkdownMessage({ content }: MarkdownMessageProps) {
   return (
     <div className="[&>*+*]:mt-2">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={COMPONENTS}>
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkBreaks]}
+        components={COMPONENTS}
+      >
         {content}
       </ReactMarkdown>
     </div>

@@ -28,6 +28,7 @@ import {
   listDashboards,
   updateDashboard,
 } from "@/lib/api";
+import { makeDashboard } from "@/test/fixtures";
 import type { Dashboard } from "@/lib/widgets";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -44,31 +45,8 @@ const listDashboardsMock = vi.mocked(listDashboards);
 const updateDashboardMock = vi.mocked(updateDashboard);
 const deleteDashboardMock = vi.mocked(deleteDashboard);
 
-/** Frozen dashboard row shape (fixtures.ts only covers documents). */
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-
 /** The conversation the tests scope the panel to (frozen contract field). */
 const CONVERSATION_ID = "conv-1";
-
-function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    id: "dash-1",
-    title: "Sales dashboard",
-    conversation_id: CONVERSATION_ID,
-    widgets: [
-      {
-        id: "widget-1",
-        type: "bar",
-        title: "Sales per month",
-        data: [{ label: "Jan", value: 120 }],
-        config: null,
-      },
-    ],
-    created_at: CREATED_AT,
-    updated_at: CREATED_AT,
-    ...overrides,
-  };
-}
 
 /**
  * Runs the fake timers and flushes the chained microtasks of the list fetch

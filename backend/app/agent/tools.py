@@ -354,7 +354,7 @@ async def list_documents() -> str:
                     "id": document.id,
                     "filename": document.filename,
                     "status": document.status,
-                    "created_at": document.created_at.isoformat(),
+                    "created_at": schemas.utc_isoformat(document.created_at),
                 }
                 for document in documents
             ]

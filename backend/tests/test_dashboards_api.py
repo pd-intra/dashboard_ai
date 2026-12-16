@@ -33,7 +33,7 @@ old-schema ``dashboards`` table.
 import json
 import sqlite3
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -69,16 +69,16 @@ def _db_path(data_dir: Path) -> Path:
 
 
 def _as_naive_utc(value: str) -> datetime:
-    """Parse a serialized view timestamp to a naive UTC datetime.
+    """Enforce the Z-suffixed UTC wire contract, return a naive UTC datetime.
 
-    The same row serializes differently depending on how it was loaded
-    (fresh ORM state: naive; DB reload through ``UTCDateTime``: aware
-    ``Z``-suffixed) — the instant is what the contract pins, not the
-    serialization detail.
+    Spec 03 §API (user decision 2026-12-16): every serialized timestamp —
+    fresh ORM state and DB reloads through ``UTCDateTime`` alike — ends
+    with ``Z`` and denotes a UTC instant. This helper fails loudly on any
+    deviation; comparisons use the instant.
     """
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    assert value.endswith("Z"), f"not Z-suffixed UTC: {value!r}"
+    parsed = datetime.fromisoformat(value[: -1])
+    assert parsed.tzinfo is None, f"unexpected offset in {value!r}"
     return parsed
 
 

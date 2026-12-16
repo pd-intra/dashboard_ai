@@ -6,9 +6,7 @@
  * /api/dashboards/{id} (partial body), DELETE /api/dashboards/{id} (204, no
  * body). global fetch is stubbed: no real network is ever touched.
  *
- * Colocated helpers: fixtures.ts only covers documents (not editable here),
- * so the dashboard fixtures are defined locally (same convention as
- * api.conversations.test.ts).
+ * Dashboard/widget fixtures come from the shared test/fixtures.ts factories.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,45 +19,12 @@ import {
   listDashboards,
   updateDashboard,
 } from "@/lib/api";
-import type { Dashboard } from "@/lib/widgets";
-import type { WidgetInput } from "@/lib/widgets";
-
-/** Frozen dashboard row shape (spec 02 §Widget contract). */
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-const UPDATED_AT = "2026-01-16T09:00:00.000Z";
-
-function makeWidgetInput(overrides: Partial<WidgetInput> = {}): WidgetInput {
-  return {
-    type: "bar",
-    title: "Sales per month",
-    data: [
-      { label: "Jan", value: 120 },
-      { label: "Feb", value: 200 },
-    ],
-    config: null,
-    ...overrides,
-  };
-}
-
-function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    id: "dash-1",
-    title: "Sales dashboard",
-    conversation_id: "conv-1",
-    widgets: [
-      {
-        id: "widget-1",
-        type: "bar",
-        title: "Sales per month",
-        data: [{ label: "Jan", value: 120 }],
-        config: null,
-      },
-    ],
-    created_at: CREATED_AT,
-    updated_at: UPDATED_AT,
-    ...overrides,
-  };
-}
+import {
+  DEFAULT_CREATED_AT,
+  DEFAULT_UPDATED_AT,
+  makeDashboard,
+  makeWidgetInput,
+} from "@/test/fixtures";
 
 /** Builds a Response-like object without relying on the global Response. */
 function stubResponse(status: number, body?: unknown): Response {
@@ -145,8 +110,8 @@ describe("M4 dashboard endpoints", () => {
               title: "Sales dashboard",
               conversation_id: "conv-1",
               widgets: [{ type: "kpi", title: "No id", data: [{ value: 1 }] }],
-              created_at: CREATED_AT,
-              updated_at: UPDATED_AT,
+              created_at: DEFAULT_CREATED_AT,
+              updated_at: DEFAULT_UPDATED_AT,
             },
           ],
         }),

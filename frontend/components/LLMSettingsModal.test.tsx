@@ -14,9 +14,11 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
 
 import LLMSettingsModal from "@/components/LLMSettingsModal";
 import { fetchLlmSettings, updateLlmSettings } from "@/lib/api";
+import { makeLlmSettings } from "@/test/fixtures";
 import type { LlmSettings } from "@/lib/types";
 
 vi.mock("@/lib/api", async (importOriginal) => {
@@ -30,17 +32,6 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 const fetchLlmSettingsMock = vi.mocked(fetchLlmSettings);
 const updateLlmSettingsMock = vi.mocked(updateLlmSettings);
-
-/** Frozen M2 GET /api/settings/llm shape. */
-function makeLlmSettings(overrides: Partial<LlmSettings> = {}): LlmSettings {
-  return {
-    provider: "ollama",
-    model: "llama3.2",
-    base_url: null,
-    api_key_masked: null,
-    ...overrides,
-  };
-}
 
 function renderModal(onClose = vi.fn(), onSaved = vi.fn()) {
   const rendered = render(
@@ -319,6 +310,69 @@ describe("LLMSettingsModal — accessible closing behaviour", () => {
     expect(
       screen.getByRole("button", { name: "Close LLM settings" }),
     ).toHaveFocus();
+  });
+
+  it("traps Tab inside the dialog, cycling from Save to the close button", async () => {
+    fetchLlmSettingsMock.mockResolvedValue(makeLlmSettings());
+    renderModal();
+    await formReady();
+
+    // DOM order: close ×, provider, model, base URL, API key, Cancel,
+    // Save — Tab on the last focusable element wraps to the first.
+    screen.getByRole("button", { name: "Save" }).focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+
+    expect(
+      screen.getByRole("button", { name: "Close LLM settings" }),
+    ).toHaveFocus();
+  });
+
+  it("traps Shift+Tab inside the dialog, cycling from the close button to Save", async () => {
+    fetchLlmSettingsMock.mockResolvedValue(makeLlmSettings());
+    renderModal();
+    await formReady();
+
+    screen.getByRole("button", { name: "Close LLM settings" }).focus();
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+  });
+
+  it("restores focus to the opener when the modal closes", async () => {
+    fetchLlmSettingsMock.mockResolvedValue(makeLlmSettings());
+
+    /** Host page: the gear trigger plus the conditionally mounted modal. */
+    function SettingsHost() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open settings
+          </button>
+          {open && (
+            <LLMSettingsModal
+              onClose={() => setOpen(false)}
+              onSaved={() => setOpen(false)}
+            />
+          )}
+        </>
+      );
+    }
+
+    render(<SettingsHost />);
+    const opener = screen.getByRole("button", { name: "Open settings" });
+    opener.focus();
+    fireEvent.click(opener);
+    await formReady();
+    expect(
+      screen.getByRole("button", { name: "Close LLM settings" }),
+    ).toHaveFocus();
+
+    // Escape closes the modal (caller's handler) -> the trap restores
+    // focus to the trigger it was opened from.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 
   it("closes on Escape", async () => {

@@ -8,6 +8,7 @@
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
 
 import DocumentDetailModal from "@/components/DocumentDetailModal";
 import { fetchDocument } from "@/lib/api";
@@ -365,6 +366,58 @@ describe("DocumentDetailModal — accessible closing behaviour", () => {
     expect(
       screen.getByRole("button", { name: "Close document details" }),
     ).toHaveFocus();
+  });
+
+  it("traps Tab inside the dialog (the close button is the only focusable)", async () => {
+    fetchDocumentMock.mockResolvedValue(makeDocumentDetail());
+    renderModal();
+    await loaded();
+
+    const close = screen.getByRole("button", {
+      name: "Close document details",
+    });
+    close.focus();
+    // Single focusable element: Tab wraps back onto itself, never escaping
+    // to the page behind the dialog.
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(close).toHaveFocus();
+  });
+
+  it("restores focus to the opener when the modal closes", async () => {
+    fetchDocumentMock.mockResolvedValue(makeDocumentDetail());
+
+    /** Host page: the document-row trigger plus the conditionally mounted modal. */
+    function DetailHost() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open details
+          </button>
+          {open && (
+            <DocumentDetailModal
+              documentId="doc-1"
+              onClose={() => setOpen(false)}
+            />
+          )}
+        </>
+      );
+    }
+
+    render(<DetailHost />);
+    const opener = screen.getByRole("button", { name: "Open details" });
+    opener.focus();
+    fireEvent.click(opener);
+    await loaded();
+    expect(
+      screen.getByRole("button", { name: "Close document details" }),
+    ).toHaveFocus();
+
+    // Escape closes the modal (caller's handler) -> the trap restores
+    // focus to the trigger it was opened from.
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 
   it("closes on Escape", async () => {

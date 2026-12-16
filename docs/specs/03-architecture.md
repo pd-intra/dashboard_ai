@@ -98,6 +98,10 @@ dashboard_ai/
 | `/api/dashboards/{id}` | PUT / DELETE | Rename + widgets / delete |
 | `/api/settings/llm` | GET / PUT | LLM config: chat + embedding slots (keys masked in GET) |
 
+All datetimes on the wire are **UTC, ISO-8601 with a `Z` suffix** (e.g.
+`2026-01-15T12:30:00Z`), uniform across every endpoint and identical for freshly
+created and reloaded objects (user decision 2026-12-16, M5).
+
 ## Security
 
 - No auth at MVP (single local user) — CORS restricted to the frontend origin.

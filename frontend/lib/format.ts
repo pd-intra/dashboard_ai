@@ -23,7 +23,17 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unit]}`;
 }
 
-/** Formats an ISO 8601 date string for display (falls back to the raw value). */
+/**
+ * Formats an ISO 8601 datetime string for display (falls back to the raw
+ * value when it does not parse).
+ *
+ * Wire contract (spec 03 §API, user decision 2026-12-16): every datetime
+ * the backend sends is UTC ISO-8601 with a `Z` suffix (e.g.
+ * "2026-01-15T12:30:00Z"). `new Date` parses that form as UTC (a string
+ * without an offset would be read as LOCAL time — the naive-input trap the
+ * M5 backend change removes), and `Intl.DateTimeFormat` renders it in the
+ * viewer's local timezone.
+ */
 export function formatDateTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

@@ -14,7 +14,8 @@ import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import DashboardGrid from "@/components/DashboardGrid";
-import type { Dashboard, Widget } from "@/lib/widgets";
+import { makeDashboard, makeWidget } from "@/test/fixtures";
+import type { Dashboard } from "@/lib/widgets";
 
 vi.mock("recharts", () => {
   interface StubProps {
@@ -64,33 +65,6 @@ vi.mock("recharts", () => {
     componentNames.map((componentName) => [componentName, makeStub(componentName)]),
   );
 });
-
-/** Frozen row shapes (fixtures.ts only covers documents). */
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-const UPDATED_AT = "2026-01-16T09:00:00.000Z";
-
-function makeWidget(overrides: Partial<Widget> = {}): Widget {
-  return {
-    id: "widget-1",
-    type: "bar",
-    title: "Sales per month",
-    data: [{ label: "Jan", value: 120 }],
-    config: null,
-    ...overrides,
-  };
-}
-
-function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    id: "dash-1",
-    title: "Sales dashboard",
-    conversation_id: "conv-1",
-    widgets: [makeWidget()],
-    created_at: CREATED_AT,
-    updated_at: UPDATED_AT,
-    ...overrides,
-  };
-}
 
 interface RenderOptions {
   dashboards?: Dashboard[];

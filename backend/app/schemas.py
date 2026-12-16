@@ -1,12 +1,46 @@
 """Pydantic API schemas (spec 03). Shapes here are the frozen frontend contract."""
 
 import math
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+
+# --- Timestamp contract (spec 03 §API) ---------------------------------------
+#
+# Every datetime on the wire is UTC, ISO-8601 with a ``Z`` suffix (e.g.
+# ``2026-01-15T12:30:00Z``), identical for freshly created and reloaded
+# rows. Storage stays naive UTC in SQLite (``app.models.utcnow`` /
+# ``UTCDateTime``); normalization happens once here, at the serialization
+# boundary — never at individual call sites.
+#
+# Fractional seconds: microsecond precision is kept exactly as stored.
+# Pydantic's JSON serializer emits the fraction only when non-zero
+# (``...T12:30:00.123456Z`` vs ``...T12:30:00Z``), and ``utc_isoformat``
+# reproduces that output for the same instants, so both wire boundaries
+# (HTTP responses and agent tool payloads) agree.
+
+
+def ensure_utc(value: datetime) -> datetime:
+    """Normalize a datetime to aware UTC.
+
+    Naive values are interpreted as UTC (the SQLite storage convention);
+    aware values are converted to UTC.
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+UtcDatetime = Annotated[datetime, BeforeValidator(ensure_utc)]
+"""A datetime field serialized as UTC with a ``Z`` suffix (spec 03 §API)."""
+
+
+def utc_isoformat(value: datetime) -> str:
+    """ISO-8601 UTC string with ``Z`` suffix, matching the wire contract."""
+    return ensure_utc(value).isoformat().replace("+00:00", "Z")
 
 
 class DocumentStatus(StrEnum):
@@ -43,8 +77,8 @@ class Document(BaseModel):
     file_type: FileType
     status: DocumentStatus
     error: str | None
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
 
 class DocumentDetail(Document):
@@ -269,7 +303,7 @@ class MessageView(BaseModel):
     id: str
     role: MessageRole
     content: str
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class ConversationView(BaseModel):
@@ -277,8 +311,8 @@ class ConversationView(BaseModel):
 
     id: str
     title: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
 
 class ConversationListResponse(BaseModel):
@@ -292,8 +326,8 @@ class ConversationDetail(BaseModel):
 
     id: str
     title: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
     messages: list[MessageView]
 
 
@@ -400,8 +434,8 @@ class DashboardView(BaseModel):
     title: str
     conversation_id: str | None = None
     widgets: list[WidgetView]
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
 
 
 class DashboardListResponse(BaseModel):

@@ -7,10 +7,12 @@
  * rendering (metrics, tables, entities, facts) when the payload matches
  * the frozen contract, graceful raw-JSON fallback otherwise (a malformed
  * extraction never crashes the modal). Closes on Escape, overlay click,
- * or the close button.
+ * or the close button. Focus is trapped while open (Tab/Shift+Tab cycle
+ * inside the dialog) and restored to the opener on close (M5 polish).
  */
 
 import { useEffect, useRef, useState } from "react";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 import { fetchDocument, getErrorMessage } from "@/lib/api";
 import {
   STATUS_BADGE_CLASSES,
@@ -37,6 +39,10 @@ export default function DocumentDetailModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Trap Tab/Shift+Tab inside the dialog; restore focus to the opener on close.
+  useFocusTrap(dialogRef);
 
   useEffect(() => {
     let active = true;
@@ -81,6 +87,7 @@ export default function DocumentDetailModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="document-detail-title"

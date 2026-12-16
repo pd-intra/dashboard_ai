@@ -62,21 +62,23 @@ def _widget_input(**overrides: Any) -> dict[str, Any]:
 
 
 def _parse_ts(value: str) -> datetime:
-    """Parse a serialized view timestamp to a naive UTC datetime.
+    """Enforce the Z-suffixed UTC wire contract, return a naive UTC datetime.
 
-    The same row serializes differently depending on how it was loaded
-    (fresh ORM state: naive; DB reload through ``UTCDateTime``: aware
-    ``Z``-suffixed) — the instant is what the contract pins.
+    Spec 03 §API (user decision 2026-12-16): every serialized timestamp —
+    fresh ORM state and DB reloads through ``UTCDateTime`` alike — ends
+    with ``Z`` and denotes a UTC instant. This helper fails loudly on any
+    deviation; comparisons use the instant.
     """
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is not None:
-        parsed = parsed.astimezone(UTC).replace(tzinfo=None)
+    assert value.endswith("Z"), f"not Z-suffixed UTC: {value!r}"
+    parsed = datetime.fromisoformat(value[: -1])
+    assert parsed.tzinfo is None, f"unexpected offset in {value!r}"
     return parsed
 
 
 def _assert_same_view(left: dict[str, Any], right: dict[str, Any]) -> None:
     """Two serialized ``DashboardView`` payloads describe the same row:
-    identical content, identical instants (serialization detail ignored)."""
+    identical content and identical Z-suffixed UTC instants (enforced by
+    ``_parse_ts`` on both sides)."""
     assert set(left) == set(right)
     for key in left:
         if key in ("created_at", "updated_at"):

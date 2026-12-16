@@ -5,8 +5,7 @@
  * with its messages (asc), unknown ids are plain-JSON 404s. global fetch is
  * stubbed: no real network is ever touched.
  *
- * Colocated helpers: fixtures.ts only covers documents (not editable here),
- * so the chat fixtures are defined locally (same convention as api.test.ts).
+ * Chat fixtures come from the shared test/fixtures.ts factories.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,44 +17,12 @@ import {
   listConversations,
   readErrorDetail,
 } from "@/lib/api";
-import type {
-  ChatMessage,
-  Conversation,
-  ConversationDetail,
-} from "@/lib/chatTypes";
-
-/** Frozen conversation row shape. */
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-
-function makeConversation(overrides: Partial<Conversation> = {}): Conversation {
-  return {
-    id: "conv-1",
-    title: "Quarterly revenue",
-    created_at: CREATED_AT,
-    updated_at: CREATED_AT,
-    ...overrides,
-  };
-}
-
-function makeConversationDetail(
-  overrides: Partial<ConversationDetail> = {},
-): ConversationDetail {
-  const { messages, ...conversationOverrides } = overrides;
-  return {
-    ...makeConversation(conversationOverrides),
-    messages: messages ?? [],
-  };
-}
-
-function makeChatMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
-  return {
-    id: "msg-1",
-    role: "user",
-    content: "What is the total revenue?",
-    created_at: CREATED_AT,
-    ...overrides,
-  };
-}
+import {
+  DEFAULT_CREATED_AT,
+  makeChatMessage,
+  makeConversation,
+  makeConversationDetail,
+} from "@/test/fixtures";
 
 /** Builds a Response-like object without relying on the global Response. */
 function stubResponse(status: number, body?: unknown): Response {
@@ -194,7 +161,12 @@ describe("fetchConversation", () => {
 
   it("throws an ApiError on a payload missing the messages array", async () => {
     fetchMock.mockResolvedValueOnce(
-      stubResponse(200, { id: "conv-1", title: "t", created_at: CREATED_AT, updated_at: CREATED_AT }),
+      stubResponse(200, {
+        id: "conv-1",
+        title: "t",
+        created_at: DEFAULT_CREATED_AT,
+        updated_at: DEFAULT_CREATED_AT,
+      }),
     );
 
     await expect(fetchConversation("conv-1")).rejects.toThrow(

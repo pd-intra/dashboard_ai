@@ -60,11 +60,47 @@ describe("formatBytes", () => {
 });
 
 describe("formatDateTime", () => {
+  /** Renders the expected display string for an explicit instant. */
+  function expectedFor(date: Date): string {
+    return new Intl.DateTimeFormat("en", {
+      dateStyle: "medium",
+      timeStyle: "short",
+    }).format(date);
+  }
+
   it("formats a valid ISO date into a human-readable string", () => {
     const iso = "2026-01-15T12:30:00.000Z";
     const formatted = formatDateTime(iso);
     expect(formatted).not.toBe(iso);
     expect(formatted).toContain("2026");
+  });
+
+  it("parses Z-suffixed wire timestamps as UTC instants", () => {
+    // Wire contract (spec 03 §API, user decision 2026-12-16): every
+    // datetime the backend sends is UTC ISO-8601 with a `Z` suffix. The
+    // helper must read it as UTC (NOT as local time) and render it in the
+    // viewer's timezone.
+    expect(formatDateTime("2026-01-15T12:30:00Z")).toBe(
+      expectedFor(new Date(Date.UTC(2026, 0, 15, 12, 30, 0))),
+    );
+  });
+
+  it("formats every wire variant of the same instant identically", () => {
+    const canonical = formatDateTime("2026-01-15T12:30:00Z");
+    // Fraction only when microseconds are non-zero (backend utc_isoformat)
+    // and equivalent offset spellings denote the same instant — all must
+    // display the same string.
+    expect(formatDateTime("2026-01-15T12:30:00.000Z")).toBe(canonical);
+    expect(formatDateTime("2026-01-15T12:30:00.123456Z")).toBe(canonical);
+    expect(formatDateTime("2026-01-15T13:30:00+01:00")).toBe(canonical);
+  });
+
+  it("reads offset-less timestamps as local time (why the wire mandates Z)", () => {
+    // The naive-input trap the M5 backend change removes: a string
+    // without an offset is parsed as LOCAL time by `new Date`.
+    expect(formatDateTime("2026-01-15T12:30:00")).toBe(
+      expectedFor(new Date(2026, 0, 15, 12, 30, 0)),
+    );
   });
 
   it("falls back to the raw value when the date is invalid", () => {

@@ -39,7 +39,7 @@ from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from app import schemas
-from app.agent.graph import build_agent_graph
+from app.agent.graph import AGENT_NODE, build_agent_graph
 from app.agent.state import ChatState
 from app.config import settings
 from app.services import conversations as conversation_service
@@ -55,12 +55,6 @@ _KEEP_ALIVE_SECONDS = 10.0
 # Stream modes passed to ``graph.astream``: model token chunks plus the
 # tools' custom events. Typed as literals so the astream overloads match.
 _STREAM_MODES: Final[list[Literal["messages", "custom"]]] = ["messages", "custom"]
-
-# Graph node whose model output is the assistant answer. Must match the
-# ``add_node("agent", ...)`` name in ``app/agent/graph.py``: only this
-# node's chunks are model text. The ``tools`` node relays ``ToolMessage``
-# results (raw tool output) that must never stream as ``delta``.
-_AGENT_NODE: Final[str] = "agent"
 
 # SSE end-of-stream sentinel pushed by the run task.
 _END = None
@@ -131,7 +125,7 @@ async def _run_agent(
                     # the persisted assistant message.
                     if (
                         isinstance(metadata, dict)
-                        and metadata.get("langgraph_node") == _AGENT_NODE
+                        and metadata.get("langgraph_node") == AGENT_NODE
                     ):
                         text = _chunk_text(chunk)
                         if text:

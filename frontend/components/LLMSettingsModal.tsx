@@ -12,10 +12,12 @@
  *
  * Accessibility parity with DocumentDetailModal: dialog role labelled by
  * its title, closes on Escape / overlay click / close button, focus moves
- * to the close button on open (focus-trap polish is M5).
+ * to the close button on open, Tab/Shift+Tab are trapped inside the dialog
+ * and focus is restored to the opener on close (M5 polish).
  */
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useFocusTrap } from "@/hooks/useFocusTrap";
 import {
   fetchLlmSettings,
   getErrorMessage,
@@ -67,6 +69,10 @@ export default function LLMSettingsModal({
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  // Trap Tab/Shift+Tab inside the dialog; restore focus to the opener on close.
+  useFocusTrap(dialogRef);
 
   // Load the current configuration when the modal opens. When the fetch
   // fails (e.g. API offline) the form stays usable with defaults: saving
@@ -148,6 +154,7 @@ export default function LLMSettingsModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="llm-settings-title"

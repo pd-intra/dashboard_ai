@@ -16,7 +16,7 @@ import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import WidgetChart, { findWidgetError } from "@/components/WidgetChart";
-import type { Widget } from "@/lib/widgets";
+import { makeWidget } from "@/test/fixtures";
 
 // recharts is stubbed inline: jsdom has no ResizeObserver, so the real
 // ResponsiveContainer cannot measure there, and chart internals are not what
@@ -70,23 +70,6 @@ vi.mock("recharts", () => {
     componentNames.map((componentName) => [componentName, makeStub(componentName)]),
   );
 });
-
-/** Frozen two-row dataset: first key is text, second is numeric. */
-const SALES_ROWS = [
-  { label: "Jan", value: 120 },
-  { label: "Feb", value: 200 },
-];
-
-function makeWidget(overrides: Partial<Widget> = {}): Widget {
-  return {
-    id: "widget-1",
-    type: "bar",
-    title: "Sales per month",
-    data: SALES_ROWS,
-    config: null,
-    ...overrides,
-  };
-}
 
 afterEach(cleanup);
 

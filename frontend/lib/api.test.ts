@@ -18,19 +18,11 @@ import {
   updateLlmSettings,
   uploadDocuments,
 } from "@/lib/api";
-import { makeDocument, makeDocumentDetail } from "@/test/fixtures";
-import type { LlmSettings } from "@/lib/types";
-
-/** Frozen M2 GET /api/settings/llm shape (fixtures.ts is not editable here). */
-function makeLlmSettings(overrides: Partial<LlmSettings> = {}): LlmSettings {
-  return {
-    provider: "ollama",
-    model: "llama3.2",
-    base_url: null,
-    api_key_masked: null,
-    ...overrides,
-  };
-}
+import {
+  makeDocument,
+  makeDocumentDetail,
+  makeLlmSettings,
+} from "@/test/fixtures";
 
 /** Builds a Response-like object without relying on the global Response. */
 function stubResponse(status: number, body?: unknown): Response {

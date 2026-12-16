@@ -11,19 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "react";
 
 import ChatPanel from "@/components/ChatPanel";
-import type { ChatMessage } from "@/lib/chatTypes";
-
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-
-function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
-  return {
-    id: "msg-1",
-    role: "user",
-    content: "What is the total revenue?",
-    created_at: CREATED_AT,
-    ...overrides,
-  };
-}
+import { makeChatMessage } from "@/test/fixtures";
 
 type ChatPanelProps = ComponentProps<typeof ChatPanel>;
 
@@ -77,8 +65,8 @@ describe("ChatPanel — transcript", () => {
   it("renders persisted messages as bubbles, user and assistant styled apart", () => {
     renderPanel({
       messages: [
-        makeMessage({ content: "What is the total revenue?" }),
-        makeMessage({
+        makeChatMessage({ content: "What is the total revenue?" }),
+        makeChatMessage({
           id: "msg-2",
           role: "assistant",
           content: "The total revenue is 42.",
@@ -101,7 +89,7 @@ describe("ChatPanel — transcript", () => {
   it("preserves line breaks inside a bubble", () => {
     renderPanel({
       messages: [
-        makeMessage({ role: "assistant", content: "line one\nline two" }),
+        makeChatMessage({ role: "assistant", content: "line one\nline two" }),
       ],
     });
 

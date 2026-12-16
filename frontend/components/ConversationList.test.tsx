@@ -2,8 +2,6 @@
  * ConversationList component (spec 02 §/chat sidebar): conversation rows
  * with formatted timestamps, selection highlighting (aria-current), and the
  * loading / error / empty states. Pure props — no network involved.
- *
- * Colocated fixtures: fixtures.ts only covers documents (not editable here).
  */
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -12,19 +10,7 @@ import type { ComponentProps } from "react";
 
 import ConversationList from "@/components/ConversationList";
 import { formatDateTime } from "@/lib/format";
-import type { Conversation } from "@/lib/chatTypes";
-
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-
-function makeConversation(overrides: Partial<Conversation> = {}): Conversation {
-  return {
-    id: "conv-1",
-    title: "Quarterly revenue",
-    created_at: CREATED_AT,
-    updated_at: CREATED_AT,
-    ...overrides,
-  };
-}
+import { makeConversation } from "@/test/fixtures";
 
 type ConversationListProps = ComponentProps<typeof ConversationList>;
 

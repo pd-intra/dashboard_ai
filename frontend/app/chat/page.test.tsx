@@ -36,13 +36,13 @@ import {
   updateLlmSettings,
 } from "@/lib/api";
 import { streamChat } from "@/lib/sse";
-import type {
-  ChatMessage,
-  Conversation,
-  ConversationDetail,
-} from "@/lib/chatTypes";
-import type { LlmSettings } from "@/lib/types";
-import type { Dashboard } from "@/lib/widgets";
+import {
+  makeChatMessage,
+  makeConversation,
+  makeConversationDetail,
+  makeDashboard,
+  makeLlmSettings,
+} from "@/test/fixtures";
 
 vi.mock("recharts", () => {
   const makeStub = (componentName: string) =>
@@ -104,71 +104,6 @@ const streamChatMock = vi.mocked(streamChat);
 
 /** localStorage key of the selected conversation (production constant). */
 const STORAGE_KEY = "dashboard_ai:selected_conversation_id";
-
-/** Frozen chat shapes (fixtures.ts only covers documents). */
-const CREATED_AT = "2026-01-15T12:30:00.000Z";
-
-function makeConversation(overrides: Partial<Conversation> = {}): Conversation {
-  return {
-    id: "conv-1",
-    title: "Quarterly revenue",
-    created_at: CREATED_AT,
-    updated_at: CREATED_AT,
-    ...overrides,
-  };
-}
-
-function makeConversationDetail(
-  overrides: Partial<ConversationDetail> = {},
-): ConversationDetail {
-  const { messages, ...conversationOverrides } = overrides;
-  return {
-    ...makeConversation(conversationOverrides),
-    messages: messages ?? [],
-  };
-}
-
-function makeChatMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
-  return {
-    id: "msg-1",
-    role: "user",
-    content: "What is the total revenue?",
-    created_at: CREATED_AT,
-    ...overrides,
-  };
-}
-
-/** Frozen M2 GET /api/settings/llm shape. */
-function makeLlmSettings(overrides: Partial<LlmSettings> = {}): LlmSettings {
-  return {
-    provider: "ollama",
-    model: "llama3.2",
-    base_url: null,
-    api_key_masked: null,
-    ...overrides,
-  };
-}
-
-/** Frozen M4 dashboard row (spec 02 §Widget contract). */
-function makeDashboard(overrides: Partial<Dashboard> = {}): Dashboard {
-  return {
-    id: "dash-1",
-    title: "Sales dashboard",
-    conversation_id: "conv-1",
-    widgets: [
-      {
-        id: "widget-1",
-        type: "bar",
-        title: "Sales per month",
-        data: [{ label: "Jan", value: 120 }],
-        config: null,
-      },
-    ],
-    created_at: CREATED_AT,
-    updated_at: CREATED_AT,
-    ...overrides,
-  };
-}
 
 beforeEach(() => {
   window.localStorage.clear();

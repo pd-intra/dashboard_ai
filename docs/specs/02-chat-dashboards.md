@@ -65,8 +65,10 @@ The agent **never** renders HTML/JS: it emits JSON specs validated by the backen
 ## Frontend rendering
 
 - **Message rendering (M3bis)**: assistant messages render as **markdown**
-  (`react-markdown` + `remark-gfm`: paragraphs, lists, bold/italic, inline code,
-  fenced code blocks, tables, blockquotes, links). User messages stay plain text.
+  (`react-markdown` + `remark-gfm` + `remark-breaks`: paragraphs, lists, bold/italic,
+  inline code, fenced code blocks, tables, blockquotes, links; a single newline inside
+  a paragraph becomes `<br>` — chat-style line breaks, user decision 2026-12-16).
+  User messages stay plain text.
   Safety: raw HTML in model output is **never rendered** (no `rehype-raw`); links
   open in a new tab with `rel="noopener noreferrer"`. The system prompt instructs
   the agent to format answers in markdown.
@@ -82,7 +84,6 @@ The agent **never** renders HTML/JS: it emits JSON specs validated by the backen
 - Stored server-side in the `LLMRegistry` (spec 03), **hot-reloaded**: the next message
   uses the new config.
 - Keys never returned in clear by the API (masked display).
-- Quick model selector in the chat header (models known to the registry).
 
 ## Acceptance criteria
 

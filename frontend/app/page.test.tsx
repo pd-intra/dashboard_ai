@@ -6,6 +6,7 @@
  */
 
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -23,8 +24,7 @@ import {
   retryDocument,
   updateLlmSettings,
 } from "@/lib/api";
-import { makeDocument } from "@/test/fixtures";
-import type { LlmSettings } from "@/lib/types";
+import { makeDocument, makeLlmSettings } from "@/test/fixtures";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api")>();
@@ -44,17 +44,6 @@ const listDocumentsMock = vi.mocked(listDocuments);
 const fetchLlmSettingsMock = vi.mocked(fetchLlmSettings);
 const updateLlmSettingsMock = vi.mocked(updateLlmSettings);
 
-/** Frozen M2 GET /api/settings/llm shape. */
-function makeLlmSettings(overrides: Partial<LlmSettings> = {}): LlmSettings {
-  return {
-    provider: "ollama",
-    model: "llama3.2",
-    base_url: null,
-    api_key_masked: null,
-    ...overrides,
-  };
-}
-
 beforeEach(() => {
   vi.restoreAllMocks();
   fetchHealthMock.mockResolvedValue({ status: "ok" });
@@ -67,6 +56,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // The auto-dismiss tests install fake timers; always hand real ones back.
+  vi.useRealTimers();
 });
 
 /** Opens the settings modal via the gear button. */
@@ -156,5 +147,75 @@ describe("Home — LLM settings entry point", () => {
     expect(
       screen.getByRole("dialog", { name: "LLM settings" }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("Home — saved notice auto-dismiss (M5 polish)", () => {
+  /** Saves the settings form and waits until the notice is on screen. */
+  async function saveSettings(): Promise<HTMLElement> {
+    fireEvent.change(screen.getByLabelText("Model"), {
+      target: { value: "llama3.1" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    return screen.findByText("LLM settings saved.");
+  }
+
+  it("dismisses the notice automatically after 4 seconds", async () => {
+    // shouldAdvanceTime keeps waitFor/findBy polling alive under fake
+    // timers while the mocked clock stays fully controllable.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<Home />);
+    await openSettingsModal();
+
+    const notice = await saveSettings();
+    expect(notice).toHaveAttribute("role", "status");
+
+    // Still visible well inside the 4 s window… (wide margins: the mocked
+    // clock also tracks the few real ms an async advance takes, so exact
+    // boundary arithmetic would be flaky — the 4 s contract is pinned by
+    // "gone after a full window elapses". Each advance is act-wrapped so
+    // the state update React performs from the timer flushes to the DOM.)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(screen.getByText("LLM settings saved.")).toBeInTheDocument();
+
+    // …and gone once the window has fully elapsed.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(
+      screen.queryByText("LLM settings saved."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("restarts the dismiss window when the notice is shown again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    render(<Home />);
+    await openSettingsModal();
+    await saveSettings();
+
+    // Inside the first window the user reopens and re-saves: reopening
+    // clears the notice (and its pending timer), the second save starts a
+    // fresh 4 s window — the old timer must not cut it short.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    await openSettingsModal();
+    expect(
+      screen.queryByText("LLM settings saved."),
+    ).not.toBeInTheDocument();
+
+    await saveSettings();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+    expect(screen.getByText("LLM settings saved.")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    expect(
+      screen.queryByText("LLM settings saved."),
+    ).not.toBeInTheDocument();
   });
 });

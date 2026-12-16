@@ -1,6 +1,7 @@
 """FastAPI application entrypoint for dashboard_ai."""
 
 import asyncio
+import logging
 import math
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,6 +12,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app import db
 from app.api import chat as chat_api
@@ -23,6 +25,62 @@ from app.db import init_db
 from app.ingestion.indexing import backfill_search_index
 from app.ingestion.pipeline import shutdown_background_tasks, shutdown_extractor_pool
 from app.llm.registry import llm_registry
+
+logger = logging.getLogger(__name__)
+
+
+class UnhandledErrorMiddleware:
+    """Generic JSON 500 for unhandled exceptions, WITH CORS headers.
+
+    Unhandled exceptions normally reach Starlette's ``ServerErrorMiddleware``
+    (the outermost layer), which answers with plain text through the raw
+    ``send`` — bypassing the CORS middleware, so the browser frontend could
+    not read the error at all. A registered ``Exception`` handler does not
+    help either: Starlette routes it to the same outermost middleware.
+
+    This guard runs INSIDE the CORS middleware (registered before it —
+    ``add_middleware`` makes later additions outermost), so its response
+    passes through the CORS wrapper:
+
+    - the full traceback is logged server-side (``logger.exception``);
+    - the client gets a generic ``{"detail": "internal server error"}``
+      JSON body — no stack-trace leakage;
+    - once a response has started (streaming), the exception is re-raised
+      so the standard chain logs it and the connection closes.
+
+    ``HTTPException`` and registered handlers (e.g. the 422 sanitizer)
+    are resolved by the inner ``ExceptionMiddleware`` and never reach this
+    guard, so the frozen error shapes are untouched.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        response_started = False
+
+        async def _send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, _send)
+        except Exception:
+            logger.exception(
+                "Unhandled exception on %s %s", scope.get("method"), scope.get("path")
+            )
+            if response_started:
+                raise
+            response = JSONResponse(
+                status_code=500, content={"detail": "internal server error"}
+            )
+            await response(scope, receive, send)
 
 
 @asynccontextmanager
@@ -49,6 +107,12 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="dashboard-ai-backend", version="0.1.0", lifespan=lifespan)
+
+# Registered BEFORE the CORS middleware on purpose: ``add_middleware``
+# inserts at the head of the stack, so the LAST added is the OUTERMOST.
+# The guard must run inside CORS for its 500 response to carry the CORS
+# headers (see ``UnhandledErrorMiddleware``).
+app.add_middleware(UnhandledErrorMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

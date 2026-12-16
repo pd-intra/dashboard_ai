@@ -14,7 +14,7 @@ conversation id) is injected by the caller (``app/api/chat.py``): it owns
 the connection lifetime, which spans exactly one streamed request.
 """
 
-from typing import Any
+from typing import Any, Final
 
 from langchain_core.messages import SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -27,6 +27,11 @@ from app.agent.state import ChatState
 from app.agent.tools import TOOLS
 from app.llm.factory import build_chat_model
 from app.llm.registry import llm_registry
+
+# Name of the agent node in the compiled graph. ``app/api/chat.py`` matches
+# streamed chunks against it (``metadata["langgraph_node"]``), so the name
+# is shared through this constant instead of duplicated string literals.
+AGENT_NODE: Final[str] = "agent"
 
 
 async def _agent_node(state: ChatState) -> dict[str, Any]:
@@ -55,14 +60,14 @@ def build_agent_graph(
     context (``None``), graph state in and out (``ChatState``).
     """
     workflow = StateGraph(ChatState)
-    workflow.add_node("agent", _agent_node)
+    workflow.add_node(AGENT_NODE, _agent_node)
     # handle_tool_errors=True: a failing tool comes back to the model as
     # an error message instead of killing the run (the tools themselves
     # also guard their internals and return structured error payloads).
     workflow.add_node("tools", ToolNode(TOOLS, handle_tool_errors=True))
-    workflow.add_edge("__start__", "agent")
+    workflow.add_edge("__start__", AGENT_NODE)
     workflow.add_conditional_edges(
-        "agent", _should_continue, {"tools": "tools", END: END}
+        AGENT_NODE, _should_continue, {"tools": "tools", END: END}
     )
-    workflow.add_edge("tools", "agent")
+    workflow.add_edge("tools", AGENT_NODE)
     return workflow.compile(checkpointer=checkpointer)

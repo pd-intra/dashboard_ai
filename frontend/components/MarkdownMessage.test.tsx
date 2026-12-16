@@ -103,6 +103,35 @@ describe("MarkdownMessage — formatting", () => {
   });
 });
 
+describe("MarkdownMessage — line breaks (remark-breaks)", () => {
+  it("renders a single newline inside a paragraph as a <br> line break", () => {
+    // Chat-style rendering (user decision 2026-12-16): "line one\nline
+    // two" stays ONE paragraph with a hard break, not two paragraphs.
+    const { container } = renderMarkdown("line one\nline two");
+
+    const paragraphs = container.querySelectorAll("p");
+    expect(paragraphs).toHaveLength(1);
+    expect(paragraphs[0].querySelector("br")).not.toBeNull();
+    expect(paragraphs[0].textContent).toContain("line one");
+    expect(paragraphs[0].textContent).toContain("line two");
+  });
+
+  it("keeps a blank line as a paragraph separator without stray breaks", () => {
+    const { container } = renderMarkdown("first\n\nsecond");
+
+    expect(container.querySelectorAll("p")).toHaveLength(2);
+    expect(container.querySelector("br")).toBeNull();
+  });
+
+  it("does not turn a trailing newline into an empty break", () => {
+    // A naive split("\n").join("<br>") would leave a dangling <br> here.
+    const { container } = renderMarkdown("just one line\n");
+
+    expect(container.querySelector("br")).toBeNull();
+    expect(container.textContent).toContain("just one line");
+  });
+});
+
 describe("MarkdownMessage — links", () => {
   it("opens markdown links in a new tab with noopener noreferrer", () => {
     renderMarkdown("See [the docs](https://example.com/docs) for more.");
