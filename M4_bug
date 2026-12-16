@@ -1,0 +1,4 @@
+M4_bug (2026-12-16)
+
+1. Quand je change de conversation, le dashboard de la précédente conversation reste.
+2. La fenêtre de dashboard devrait avoir sa propre fenêtre de scrolling.
