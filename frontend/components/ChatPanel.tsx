@@ -3,10 +3,10 @@
 /**
  * ChatPanel — streamed chat transcript + composer (spec 02 §Frontend
  * rendering). Renders the persisted history and the live (streaming)
- * transcript after it: assistant text as plain-text bubbles with preserved
- * line breaks (no markdown), tool calls as an indicator chip between
- * `tool_call` and `tool_result` ("Searching documents…" until the result
- * arrives, then a compact outcome line).
+ * transcript after it: assistant text as markdown bubbles (MarkdownMessage),
+ * user text as plain-text bubbles with preserved line breaks, tool calls as
+ * an indicator chip between `tool_call` and `tool_result` ("Searching
+ * documents…" until the result arrives, then a compact outcome line).
  *
  * Composer: Enter sends, Shift+Enter inserts a newline; disabled while the
  * agent is streaming or when the selected conversation no longer exists.
@@ -22,6 +22,7 @@ import {
 
 import type { LiveChatEntry } from "@/hooks/useChat";
 import type { ChatMessage, ChatToolName } from "@/lib/chatTypes";
+import MarkdownMessage from "@/components/MarkdownMessage";
 
 /** Pending tool-call chip labels (shown between call and result). */
 const TOOL_PENDING_LABELS: Record<ChatToolName, string> = {
@@ -37,19 +38,26 @@ const TOOL_DONE_LABELS: Record<ChatToolName, string> = {
 
 type ToolEntry = Extract<LiveChatEntry, { kind: "tool" }>;
 
+/** Bubble shells: user = plain dark text, assistant = light markdown. */
+const USER_BUBBLE_CLASS =
+  "max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-sm bg-neutral-900 px-4 py-2 text-sm text-white";
+const ASSISTANT_BUBBLE_CLASS =
+  "max-w-[85%] break-words rounded-2xl rounded-bl-sm bg-neutral-100 px-4 py-2 text-sm text-neutral-900";
+
 function MessageBubble({ message }: { message: ChatMessage }) {
-  const isUser = message.role === "user";
+  if (message.role === "user") {
+    // User messages stay plain text (spec 02 §Frontend rendering, M3bis).
+    return (
+      <div className="flex justify-end">
+        <p className={USER_BUBBLE_CLASS}>{message.content}</p>
+      </div>
+    );
+  }
   return (
-    <div className={isUser ? "flex justify-end" : "flex justify-start"}>
-      <p
-        className={`max-w-[85%] whitespace-pre-wrap break-words rounded-2xl px-4 py-2 text-sm ${
-          isUser
-            ? "rounded-br-sm bg-neutral-900 text-white"
-            : "rounded-bl-sm bg-neutral-100 text-neutral-900"
-        }`}
-      >
-        {message.content}
-      </p>
+    <div className="flex justify-start">
+      <div className={ASSISTANT_BUBBLE_CLASS}>
+        <MarkdownMessage content={message.content} />
+      </div>
     </div>
   );
 }
@@ -57,9 +65,9 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 function LiveTextBubble({ content }: { content: string }) {
   return (
     <div className="flex justify-start">
-      <p className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-bl-sm bg-neutral-100 px-4 py-2 text-sm text-neutral-900">
-        {content}
-      </p>
+      <div className={ASSISTANT_BUBBLE_CLASS}>
+        <MarkdownMessage content={content} />
+      </div>
     </div>
   );
 }

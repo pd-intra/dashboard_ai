@@ -9,6 +9,7 @@ Each phase ends with passing tests.
 | **M1** — Ingestion | Upload (files/folder), parsing, OCR, statuses, list, delete (spec 01) | One file of each type uploaded → status `ready`, text visible |
 | **M2** — LLM & config | `LLMRegistry` + LangChain factory + `settings` API + modal in chat (spec 03) | Model change effective hot; default LLM (Basalt) active on fresh install |
 | **M3** — LangGraph chat/RAG | `StateGraph` + SQLite checkpointer + SSE + `search_documents` / `list_documents` tools (spec 02) | Question about an ingested document → grounded answer; conversation restored after refresh |
+| **M3bis** — Chat markdown | Markdown rendering of assistant messages (safe subset, no raw HTML) + prompt nudge | Assistant reply with markdown (lists/bold/code/tables) renders formatted; raw HTML never executes |
 | **M4** — Dashboards | Dashboard tools → widget contract → Recharts rendering + persistence (spec 02) | "Build me a sales dashboard" → ≥ 2 interactive charts, restored after refresh |
 | **M5** — Polish | Error handling, retries, tests, README, `.env.example` | Full journey without crash; `pytest` green |
 

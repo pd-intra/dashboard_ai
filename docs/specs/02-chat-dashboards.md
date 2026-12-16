@@ -50,6 +50,12 @@ The agent **never** renders HTML/JS: it emits JSON specs validated by the backen
 
 ## Frontend rendering
 
+- **Message rendering (M3bis)**: assistant messages render as **markdown**
+  (`react-markdown` + `remark-gfm`: paragraphs, lists, bold/italic, inline code,
+  fenced code blocks, tables, blockquotes, links). User messages stay plain text.
+  Safety: raw HTML in model output is **never rendered** (no `rehype-raw`); links
+  open in a new tab with `rel="noopener noreferrer"`. The system prompt instructs
+  the agent to format answers in markdown.
 - `/chat` page: `ChatPanel` (streamed messages, tool-call state) + `DashboardGrid`.
 - `bar|line|pie|area` → Recharts charts; `kpi` → value card; `table` → table.
 - MVP interactions: tooltips, legend, responsive. (Click-to-drill: out of MVP scope.)

@@ -86,10 +86,16 @@ describe("ChatPanel — transcript", () => {
       ],
     });
 
+    // User bubble: a plain <p> carrying the dark shell.
     const userBubble = screen.getByText("What is the total revenue?");
-    const assistantBubble = screen.getByText("The total revenue is 42.");
+    expect(userBubble.tagName).toBe("P");
     expect(userBubble.className).toContain("bg-neutral-900"); // User: dark.
-    expect(assistantBubble.className).toContain("bg-neutral-100"); // Assistant: light.
+
+    // Assistant text renders as markdown, so the light bubble shell sits on
+    // the wrapper around the rendered text.
+    const assistantText = screen.getByText("The total revenue is 42.");
+    const assistantBubble = assistantText.closest("[class~='bg-neutral-100']");
+    expect(assistantBubble).not.toBeNull(); // Assistant: light.
   });
 
   it("preserves line breaks inside a bubble", () => {
