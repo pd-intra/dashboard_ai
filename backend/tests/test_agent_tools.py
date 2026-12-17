@@ -16,6 +16,7 @@ Plus unit coverage of the pure helpers (``_rrf_merge``, ``_query_tokens``,
 """
 
 import json
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -77,7 +78,15 @@ async def test_list_documents_empty_store_returns_empty_array(
 
 async def test_list_documents_reports_id_filename_status_created_at() -> None:
     """Every ingested document appears with exactly the frozen keys,
-    ordered by ``created_at`` then id."""
+    ordered by ``created_at`` then id.
+
+    ``created_at`` is provided explicitly (naive UTC, per the project
+    convention) so the expected order is deterministic on every platform:
+    ``doc-0`` has the earliest timestamp, ``doc-a`` and ``doc-b`` share a
+    later one, so their relative order must come from the id tiebreaker.
+    The insertion order deliberately differs from the expected order, so
+    the assertion cannot pass by insertion-order accident.
+    """
     await init_db()
     async with db.session_factory() as session:
         session.add_all(
@@ -88,6 +97,7 @@ async def test_list_documents_reports_id_filename_status_created_at() -> None:
                     size_bytes=1,
                     file_type="pdf",
                     status="ready",
+                    created_at=datetime(2026, 6, 1, 12, 0),
                 ),
                 Document(
                     id="doc-a",
@@ -95,6 +105,15 @@ async def test_list_documents_reports_id_filename_status_created_at() -> None:
                     size_bytes=2,
                     file_type="docx",
                     status="extracted_text_only",
+                    created_at=datetime(2026, 6, 1, 12, 0),
+                ),
+                Document(
+                    id="doc-0",
+                    filename="old.pdf",
+                    size_bytes=3,
+                    file_type="pdf",
+                    status="ready",
+                    created_at=datetime(2026, 1, 1, 12, 0),
                 ),
             ]
         )
@@ -102,10 +121,16 @@ async def test_list_documents_reports_id_filename_status_created_at() -> None:
 
     payload = json.loads(await list_documents.ainvoke({}))
 
-    assert [doc["id"] for doc in payload["documents"]] == ["doc-a", "doc-b"]
+    assert [doc["id"] for doc in payload["documents"]] == [
+        "doc-0",
+        "doc-a",
+        "doc-b",
+    ]
     for doc in payload["documents"]:
         assert set(doc) == {"id", "filename", "status", "created_at"}
     by_id = {doc["id"]: doc for doc in payload["documents"]}
+    assert by_id["doc-0"]["filename"] == "old.pdf"
+    assert by_id["doc-0"]["status"] == "ready"
     assert by_id["doc-b"]["filename"] == "b.pdf"
     assert by_id["doc-b"]["status"] == "ready"
     assert by_id["doc-a"]["status"] == "extracted_text_only"
