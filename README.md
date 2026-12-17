@@ -141,3 +141,7 @@ milestone's validation criteria pass on a live stack. `docs/roadmap.md` is the p
 - [docs/specs/03-architecture.md](docs/specs/03-architecture.md) — stack, structure, LLM abstraction, API, security
 - [docs/roadmap.md](docs/roadmap.md) — phases M0→M5 and validation criteria
 - [docs/progress.md](docs/progress.md) — phase status and decisions log
+
+## License
+
+MIT — see [LICENSE](LICENSE).

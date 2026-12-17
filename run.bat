@@ -47,7 +47,7 @@ curl.exe -s -o NUL --max-time 2 "%API%/api/health"
 if not errorlevel 1 goto backend_running
 
 echo [backend] demarrage de uvicorn sur le port 8000...
-start "dashboard_ai - backend" /D "%ROOT%backend" cmd /k ".venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000"
+start "dashboard_ai - backend" /D "%ROOT%backend" cmd /k ".venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload --reload-dir app"
 
 set /a ESSAIS=0
 :attente_backend
