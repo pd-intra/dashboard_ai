@@ -1,1 +1,70 @@
+# CI — runs the same quality gates as locally on every push to main / pull request.
+#
+# INSTALL: copy this file to .github/workflows/ci.yml at the repository root.
+#
+# Backend job mirrors the local gates (backend/): uv sync --extra dev, pytest,
+# ruff check, ruff format --check, mypy (strict). Python 3.12 = the dev venv.
+# Frontend job mirrors frontend/: npm ci, tsc --noEmit, eslint, vitest.
+# Node 24 = the local runtime (README minimum is Node 20+).
+#
+# Note: the first backend run downloads the PaddlePaddle wheels (~600 MB) —
+# slow but cached by setup-uv afterwards.
 
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (pytest, ruff, mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        # --frozen installs exactly what uv.lock pins (reproducible).
+        run: uv sync --frozen --extra dev
+      - name: Tests
+        run: uv run python -m pytest -q
+      - name: Lint
+        run: |
+          uv run python -m ruff check app
+          uv run python -m ruff format --check app
+      - name: Type check
+        run: uv run python -m mypy
+
+  frontend:
+    name: Frontend (tsc, ESLint, Vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check
+        run: npx tsc --noEmit
+      - name: Lint
+        run: npm run lint
+      - name: Tests
+        run: npm test
