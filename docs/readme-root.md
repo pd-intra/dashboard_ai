@@ -1,5 +1,7 @@
 # dashboard_ai
 
+[![CI](https://github.com/pd-intra/dashboard_ai/actions/workflows/ci.yml/badge.svg)](https://github.com/pd-intra/dashboard_ai/actions/workflows/ci.yml)
+
 An app that builds dashboards **automatically** from a folder of your documents:
 
 1. **Ingestion** — upload files (PDF, Word, images); the app extracts text, runs OCR on
@@ -10,6 +12,12 @@ An app that builds dashboards **automatically** from a folder of your documents:
 
 MVP: a single local user, no authentication. Your documents stay on your machine — only the
 text sent to the configured LLM endpoint leaves it.
+
+<!-- SCREENSHOTS: drop PNGs in docs/img/ (home.png, chat-dashboard.png), then replace this
+comment with:
+![Home — document library](docs/img/home.png)
+![Chat building a dashboard](docs/img/chat-dashboard.png)
+-->
 
 ## Stack
 
@@ -103,16 +111,28 @@ npm run lint    # eslint
 npx tsc --noEmit
 ```
 
+The same gates run in CI on every push to `main` (GitHub Actions, `.github/workflows/ci.yml`).
+
 ## Troubleshooting
 
-- **Ports 8000/3000 already in use**: stop the occupying process, or change `API_PORT`
-  (backend) / `npm run dev -- -p 3001` (frontend) and point `NEXT_PUBLIC_API_URL` accordingly.
+- **Ports 8000/3000 already in use**: stop the occupying process, or change the uvicorn
+  `--host`/`--port` arguments (and the matching line in `run.bat`) for the backend, and
+  `npm run dev -- -p 3001` for the frontend — then point `NEXT_PUBLIC_API_URL` at the
+  backend's new address.
 - **OCR is slow** (~30–40 s per image on CPU with PaddleOCR): expected; parsing is serialized.
 - **Document stuck in `extracted_text_only`**: LLM structuring failed — the reason is shown on
   the document. Fix the LLM settings, then use the re-structure (retry) action.
 - **Semantic search degraded**: embeddings unavailable (e.g. Ollama not running) — search
   falls back to keyword-only. After changing the embedding config, reindex documents
   (`POST /api/documents/reindex`).
+
+## How this was built
+
+This project follows a spec-driven, AI-orchestrated workflow: every milestone (M0→M5) starts
+from a written spec (`docs/specs/`), is implemented by specialized agents (backend, frontend,
+tests) under human supervision, and closes only when the full test suite is green and the
+milestone's validation criteria pass on a live stack. `docs/roadmap.md` is the phase plan,
+`docs/progress.md` the decision and deviation log, `Agent.md` the orchestration rules.
 
 ## Documentation
 
