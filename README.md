@@ -13,11 +13,11 @@ An app that builds dashboards **automatically** from a folder of your documents:
 MVP: a single local user, no authentication. Your documents stay on your machine — only the
 text sent to the configured LLM endpoint leaves it.
 
-<!-- SCREENSHOTS: drop PNGs in docs/img/ (home.png, chat-dashboard.png), then replace this
-comment with:
-![Home — document library](docs/img/home.png)
-![Chat building a dashboard](docs/img/chat-dashboard.png)
--->
+![Home page: upload zone and document library with ingestion statuses](docs/img/home.png)
+
+![Chat: the agent answers with sourced markdown and builds a dashboard next to the conversation](docs/img/dashboard_in_chat.png)
+
+![Document detail: extracted text and LLM extraction (tables, entities)](docs/img/extracted_text.png)
 
 ## Stack
 
