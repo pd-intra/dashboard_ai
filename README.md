@@ -108,7 +108,7 @@ Frontend (from `frontend/`):
 ```bash
 npm test        # vitest run
 npm run lint    # eslint
-npx tsc --noEmit
+npm run type-check  # next typegen + tsc --noEmit
 ```
 
 The same gates run in CI on every push to `main` (GitHub Actions, `.github/workflows/ci.yml`).

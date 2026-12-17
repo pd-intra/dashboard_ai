@@ -2,7 +2,7 @@
 #
 # Backend job mirrors the local gates (backend/): uv sync --extra dev, pytest,
 # ruff check, ruff format --check, mypy (strict). Python 3.12 = the dev venv.
-# Frontend job mirrors frontend/: npm ci, tsc --noEmit, eslint, vitest.
+# Frontend job mirrors frontend/: npm ci, type-check (next typegen + tsc), eslint, vitest.
 # Node 24 = the local runtime (README minimum is Node 20+).
 #
 # Note: the first backend run downloads the PaddlePaddle wheels (~600 MB) —
@@ -64,7 +64,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
       - name: Type check
-        run: npx tsc --noEmit
+        # next typegen generates the route types (LayoutProps, PageProps) that
+        # tsc needs; they live in .next/types (gitignored) so a fresh checkout
+        # must generate them before checking.
+        run: npm run type-check
       - name: Lint
         run: npm run lint
       - name: Tests
